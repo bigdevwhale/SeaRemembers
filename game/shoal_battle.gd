@@ -20,7 +20,7 @@ const RIGHT:=461.0
 const TOP:=103.0
 const DECK:=668.0
 const MAX_HULL:=5
-const MODULE_COUNT:=16
+const MODULE_COUNT:=19
 const MULTI:=0
 const ARC:=1
 const CRYO:=2
@@ -39,6 +39,11 @@ const PLAGUE:=12
 const LINE:=13
 const SCALD:=14
 const DEPTH:=15
+# Supplies are spent at once: they are offered when the hull is low or nothing is left to upgrade.
+const PATCH:=16
+const SURGE:=17
+const TROPHY:=18
+const SUPPLIES:=[PATCH,SURGE,TROPHY]
 const BALL_TYPES:=[ARC,CRYO,HARPOON,HEAVY,VENOM,BUBBLE]
 const PASSIVES:=[MULTI,SHIELD,OVERDRIVE,MAGNET]
 const FUSES:={STORM_ICE:[ARC,CRYO],RAM:[HARPOON,HEAVY],PLAGUE:[VENOM,BUBBLE],LINE:[ARC,HARPOON],SCALD:[CRYO,VENOM],DEPTH:[HEAVY,BUBBLE]}
@@ -50,6 +55,17 @@ const LEAD:=0.55
 # Third star: at least this share of the station's catches must be centred (random sweeping gives about 16%).
 const PERFECT_SHARE:=0.35
 const PERFECT_MIN:=6
+# The sonar fires slowly on its own: balls kept in play by catching do most of the work.
+const FAN_INTERVAL:=1.0
+const FOCUS_INTERVAL:=.78
+# Every catch tempers a ball, up to this many times.
+const TEMPER_MAX:=3
+const TEMPER_POWER:=.6
+# Guardians fight in three phases, at two thirds and one third of their hull.
+const BOSS_HULL:=560
+const BOSS_RULE_HULL:=[1.15,1.3,1.0,.7,1.0]
+const PHASE_NAMES:=["","ФАЗА II","ФАЗА III"]
+const ELITE_HULL:=5.0
 const JELLY:=0
 const RAY:=1
 const MINE:=2
@@ -63,7 +79,7 @@ var rig:=-1
 var station:=0
 var wave:=0
 var phase:="live"
-var levels:=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+var levels:=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
 # Experience within one sea. Every level-up offers a card in the middle of a fight.
 var xp:=0.0
 var run_level:=0
@@ -119,6 +135,10 @@ var station_hits:=0
 var station_perfect:=0
 var station_catches:=0
 var perfect_catches:=0
+var boss_phase:=0
+var boss_clock:=0.0
+var stagger:=0.0
+var fury_wait:=0.0
 
 func precise()->bool:
 	return station_perfect>=PERFECT_MIN and station_perfect>=station_catches*PERFECT_SHARE
@@ -127,10 +147,10 @@ func gain(amount:float)->void:
 	charge=minf(100,charge+amount*(1.0+.2*levels[OVERDRIVE]))
 
 func fire_interval()->float:
-	return .70 if spread else .54
+	return FAN_INTERVAL if spread else FOCUS_INTERVAL
 
 func xp_needed()->float:
-	return 7.0+4.5*run_level
+	return 6.0+3.2*run_level
 
 func earn_xp(amount:float)->void:
 	xp+=amount*xp_rate
@@ -166,6 +186,14 @@ func fusable(f:int)->bool:
 	return levels[f]==0 and levels[pair[0]]>=BALL_MAX and levels[pair[1]]>=BALL_MAX
 
 func install(m:int)->void:
+	while levels.size()<MODULE_COUNT:levels.append(0)
+	if m in SUPPLIES:
+		levels[m]+=1
+		match m:
+			PATCH:hull=mini(max_hull,hull+1)
+			SURGE:charge=100
+			TROPHY:score+=500
+		return
 	if FUSES.has(m):
 		for part in FUSES[m]:levels[part]=0
 		levels[m]=1
@@ -195,7 +223,7 @@ func boss_alive()->bool:
 
 func spawn_escorts()->void:
 	for i in 2:
-		spawn_enemy(Fauna.FIRST+world%Fauna.SPECIES.size(),Vector2(240,190))
+		spawn_enemy(Fauna.FIRST+world%Fauna.SPECIES.size(),Vector2(240,210))
 		enemies[-1].escort=true
 		enemies[-1].angle=i*PI
 	escort_wait=12.0
@@ -211,9 +239,12 @@ func landing_x(b:Dictionary)->float:
 
 func spawn_enemy(kind:int, origin:Vector2)->void:
 	var regional:=kind>=Fauna.FIRST
-	var health:float=Fauna.SPECIES[kind-Fauna.FIRST][2] if regional else [5,3,3,8,90][kind]
-	health+=station+wave if kind!=KEEPER else station*6
-	health+=world*(26 if kind==KEEPER else 1.4)
+	var health:float=Fauna.SPECIES[kind-Fauna.FIRST][2] if regional else [5,3,3,8,BOSS_HULL][kind]
+	# The loadout starts over in every sea, so later seas grow gently.
+	health+=2+station+wave if kind!=KEEPER else station*14
+	health+=world*(2.0 if kind==KEEPER else .9)
+	# Each weakness costs a different share of the fight, so the hull is weighed against it.
+	if kind==KEEPER:health*=BOSS_RULE_HULL[rule()]
 	var radius:float=Fauna.SPECIES[kind-Fauna.FIRST][4] if regional else [17,17,15,20,43][kind]
 	serial+=1
 	enemies.append({"kind":kind,"p":origin,"home":origin,"hp":health,"max":health,"r":radius,"seed":serial*1.79,"age":0.0,"slow":0.0,"lit":0.0,"dive":0.0,"lock_x":origin.x,"windup":false,"pulse":3.4+fmod(serial*.71,2.4),"venom":0.0,"venom_left":0.0,"move":-1 if kind==KEEPER else Fauna.behavior(kind)})
@@ -226,7 +257,7 @@ func start_wave()->void:
 	hostile_clock=.8;invincible=.8;sonar=0;flash=0;recoil=0;bounces=0
 	wrecks=0;boss_lane=-1;boss_timer=3.0;warning_left=0;beam_left=0;fire_number=0
 	while levels.size()<MODULE_COUNT:levels.append(0)
-	exposed=0;escort_wait=0
+	exposed=0;escort_wait=0;boss_phase=0;boss_clock=0;stagger=0;fury_wait=0
 	# The shield is charged once per station, not every wave.
 	if wave==0:station_hits=0;station_perfect=0;station_catches=0;shield_charges=levels[SHIELD]
 	charge=minf(100,charge+echo_bonus)
@@ -245,21 +276,70 @@ func start_wave()->void:
 			var centered:=col-(columns-1)*.5
 			var py:=151+row*59+absf(centered)*(8 if wave%2==0 else -7)
 			var px:=62+col*356.0/(columns-1)
-			match station%4:
-				1:py+=sin(col*1.35+wave)*17
-				2:px+=(-12 if row%2==0 else 12);py+=absf(centered)*10
-				3:py+=col*8;px+=sin(row*2+wave)*11
-			if boss_wave:py+=115
-			if world==Campaign.SHELF:py+=absf(centered)*17.0
-			if world==Campaign.RIFT:py+=(col%2)*30.0
-			if world>Campaign.RIFT:
-				py+=sin((col+station)*(.6+world%4*.23)+row+wave)*(12+world%5*4)
-				px+=cos(row+wave+world)*(7+world%3*3)
+			var form:=formation()
+			if form>0 and not boss_wave:
+				var slot:=formation_slot(form,row,col,rows,columns)
+				px=slot.x;py=slot.y
+			else:
+				match station%4:
+					1:py+=sin(col*1.35+wave)*17
+					2:px+=(-12 if row%2==0 else 12);py+=absf(centered)*10
+					3:py+=col*8;px+=sin(row*2+wave)*11
+				if boss_wave:py+=132
+				if world==Campaign.SHELF:py+=absf(centered)*17.0
+				if world==Campaign.RIFT:py+=(col%2)*30.0
+				if world>Campaign.RIFT:
+					py+=sin((col+station)*(.6+world%4*.23)+row+wave)*(12+world%5*4)
+					px+=cos(row+wave+world)*(7+world%3*3)
 			spawn_enemy(kind,Vector2(px,py))
 	if boss_wave:
-		spawn_enemy(KEEPER,Vector2(240,166))
+		spawn_enemy(KEEPER,Vector2(240,186))
 		if rule()==Campaign.Rule.ESCORT:spawn_escorts()
+	elif has_elite():
+		# The third wave of a station is led by a pack leader.
+		var leader:Dictionary=enemies[columns/2]
+		leader.elite=true;leader.hp*=ELITE_HULL;leader.max=leader.hp;leader.r*=1.15
 	total=enemies.size()+ranks_left*columns
+
+func has_elite()->bool:
+	return wave==2 and station!=Campaign.last_station(world) and (world>0 or station>=2)
+
+# Which shape the opening shoal takes. The harbor teaches on a plain grid first.
+func formation()->int:
+	if world==0 and station<2:return 0
+	return (world*2+station+wave)%5
+
+func formation_slot(form:int,row:int,col:int,rows:int,columns:int)->Vector2:
+	var centered:=col-(columns-1)*.5
+	var px:=62+col*356.0/(columns-1)
+	var py:=148.0+row*56
+	match form:
+		1:
+			# Wedge: the middle of the shoal hangs lowest.
+			py=138+row*52+((columns-1)*.5-absf(centered))*24
+		2:
+			# Two flanks with an open lane between them.
+			px=(42+col*48.0) if centered<0 else (438-(columns-1-col)*48.0)
+		3:
+			# A ring around open water.
+			var a:=TAU*(row*columns+col)/float(rows*columns)+wave*.4
+			px=240+cos(a)*178;py=232+sin(a)*90
+		4:
+			# A staircase that leans left or right.
+			py=140+row*54+(col if wave%2==0 else columns-1-col)*19
+	return Vector2(px,py)
+
+# A guardian that loses a third of its hull is stunned, calls a rank of the shoal and attacks faster.
+func enter_phase(boss:Dictionary)->void:
+	hostile.clear();warning_left=0;beam_left=0;fury_wait=0
+	stagger=1.6;boss_timer=2.2
+	popup(boss.p+Vector2(0,-66),PHASE_NAMES[boss_phase],Color("#ffd78b"))
+	burst(boss.p,Color("#ffd78b"),16)
+	sound.emit("wave");fx.emit("phase")
+	var count:=3+boss_phase
+	for i in count:
+		spawn_enemy(Fauna.contact(pool,boss_phase,i,wave),Vector2(70+i*340.0/(count-1),TOP+26+(i%2)*22))
+	total+=count
 
 func reinforce(dt:float)->void:
 	if ranks_left==0:return
@@ -291,6 +371,10 @@ func shielded(e:Dictionary)->bool:
 func hurt(e:Dictionary, damage:float)->void:
 	if e.hp<=0:return
 	e.hp-=damage;e.lit=.10
+	if e.kind==KEEPER and e.hp>0:
+		var stage:=2 if e.hp<e.max*.34 else (1 if e.hp<e.max*.67 else 0)
+		if stage>boss_phase:
+			boss_phase=stage;enter_phase(e)
 	combo=combo+1 if combo_clock>0 else 1
 	combo_clock=1.35
 	if hit_sound_wait<=0:
@@ -300,7 +384,10 @@ func hurt(e:Dictionary, damage:float)->void:
 	fx.emit("boss" if e.kind==KEEPER else "kill")
 	popup(e.p,"+%d"%(20+mini(30,combo)*2),ink(e.kind))
 	if wrecks%3==0:pearls.append({"p":e.p,"phase":time})
-	earn_xp(8.0 if e.kind==KEEPER else 1.0)
+	earn_xp(8.0 if e.kind==KEEPER else (4.0 if e.get("elite",false) else 1.0))
+	if e.get("elite",false):
+		popup(e.p+Vector2(0,-24),"ВОЖАК",Color("#ffd78b"))
+		for i in 3:pearls.append({"p":e.p+Vector2((i-1)*26,-6),"phase":time+i})
 	gain(.8)
 	burst(e.p,ink(e.kind),12)
 	if e.move==Fauna.Move.BURST:
@@ -445,9 +532,20 @@ func second_chimney()->float:
 
 func move_balls(dt:float)->void:
 	var split_shots:Array[Dictionary]=[]
+	# When the shoal is down to its last few, the sonar leads balls onto them so a wave never drags.
+	var hunting:=ranks_left==0 and enemies.size()<=3 and not enemies.is_empty() and not boss_alive()
 	for b in balls:
 		b.life-=dt
 		var before:Vector2=b.p
+		if hunting and (b.v.y<0 or b.p.y<DECK-170):
+			var prey:Dictionary={}
+			var reach:=INF
+			for e in enemies:
+				var d:float=e.p.distance_squared_to(b.p)
+				if e.hp>0 and d<reach:prey=e;reach=d
+			if not prey.is_empty():
+				var turn:float=Vector2(b.v).angle_to(Vector2(prey.p)-Vector2(b.p))
+				b.v=Vector2(b.v).rotated(clampf(turn,-3.0*dt,3.0*dt))
 		if terrain()==Terrain.CURRENT and b.p.y>180 and b.p.y<550 and absf(b.p.x-vent_position())<36:
 			b.v=Vector2(b.v).rotated(flow()*dt*1.65*signf(-b.v.y))
 		if terrain()==Terrain.GRAVITY:
@@ -494,6 +592,8 @@ func move_balls(dt:float)->void:
 			b.life=maxf(b.life,4.3)
 			station_catches+=1
 			gain(1.5)
+			if int(b.get("temper",0))<TEMPER_MAX:
+				b.temper=int(b.get("temper",0))+1;b.power+=TEMPER_POWER
 			if absf(offset)<perfect_width():
 				if not b.gold:
 					b.gold=true;b.power+=1.5
@@ -558,13 +658,22 @@ func enemy_motion(dt:float)->void:
 				continue
 		else:e.venom=0
 		if kind==KEEPER:
-			e.p.x=240+sin(time*.61)*145
-			e.p.y=162+sin(time*.83)*16
+			boss_clock+=dt*(1.0+.22*boss_phase)*(0.0 if stagger>0 else 1.0)
+			e.p.x=240+sin(boss_clock*.61)*145
+			e.p.y=186+sin(boss_clock*.83)*16
+			if stagger>0:continue
 			boss_timer-=dt
 			if boss_timer<=0:
 				boss_lane=x
 				warning_left=1.05
-				boss_timer=3.3 if e.hp<e.max*.5 else 4.7
+				boss_timer=[4.6,3.7,3.0][boss_phase]
+			if fury_wait>0:
+				fury_wait-=dt
+				if fury_wait<=0:
+					# In the last phase an aimed burst follows every main attack.
+					var aim:Vector2=e.p.direction_to(Vector2(clampf(x+vx*.5,LEFT,RIGHT),DECK))
+					for i in 3:hostile.append({"p":e.p,"v":aim.rotated((i-1)*.2)*190})
+					sound.emit("pop")
 			continue
 		if e.get("escort",false):
 			var keeper:Dictionary={}
@@ -612,6 +721,7 @@ func enemy_motion(dt:float)->void:
 					var aim:Vector2=e.p.direction_to(Vector2(boss_lane,DECK))
 					for i in fan_count():hostile.append({"p":e.p,"v":aim.rotated(fan_angle(i))*200})
 			else:beam_left=.42
+			if boss_phase>=2:fury_wait=1.0
 	if beam_left>0:
 		beam_left-=dt
 		for lane in beam_lanes():
@@ -647,7 +757,7 @@ func tick(dt:float)->void:
 	invincible=maxf(0,invincible-dt);flash=maxf(0,flash-dt)
 	recoil=maxf(0,recoil-dt*5);sonar=maxf(0,sonar-dt*1.1)
 	relay_glow=maxf(0,relay_glow-dt*2)
-	exposed=maxf(0,exposed-dt)
+	exposed=maxf(0,exposed-dt);stagger=maxf(0,stagger-dt)
 	if rule()==Campaign.Rule.ESCORT and boss_alive() and not escorts_alive():
 		escort_wait-=dt
 		if escort_wait<=0:spawn_escorts()

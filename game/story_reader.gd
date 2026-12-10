@@ -231,7 +231,7 @@ func draw_ticket()->void:
 	draw_string(Type.HUD,Vector2(77,576),str(beat[0]).to_upper(),HORIZONTAL_ALIGNMENT_LEFT,225,16,VERMILION)
 	for i in Story.BEATS[chapter].size():
 		var p:=Vector2(372+i*15,570)
-		draw_arc(p,4,0,TAU,18,VERMILION,1.3,true)
+		draw_arc(p,4,0,TAU,18,VERMILION,1.3,false)
 		if i<=page:draw_circle(p,2.4,VERMILION,true)
 	var px:=dialogue_size(beat[1])
 	var baseline:=DIALOGUE.position+Vector2(0,body.get_ascent(px))
@@ -252,7 +252,7 @@ func _draw()->void:
 			if not available:
 				var lock:=thumb.end-Vector2(20,18)
 				draw_circle(lock,13,Color("#102229"))
-				draw_arc(lock,5,PI,TAU,15,MINT,1.5,true)
+				draw_arc(lock,5,PI,TAU,15,MINT,1.5,false)
 				draw_rect(Rect2(lock-Vector2(6,0),Vector2(12,7)),MINT)
 			draw_string(Type.HUD,r.position+Vector2(12,119),"ЗАПИСЬ  %02d"%(i+1),HORIZONTAL_ALIGNMENT_LEFT,191,12,GOLD)
 			draw_string(book,r.position+Vector2(12,148),Story.TITLES[i] if available else "Закрытая запись",HORIZONTAL_ALIGNMENT_LEFT,191,19,CREAM)

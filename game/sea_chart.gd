@@ -7,12 +7,15 @@ signal trial(world:int,station:int,wave:int)
 const Campaign:=preload("res://game/campaign.gd")
 const Water:=preload("res://game/water.gd")
 const Key:=preload("res://game/deck_button.gd")
-const Seas:=preload("res://art/deep-seas.webp")
-const Keepers:=preload("res://art/deep-keepers.webp")
 const Fauna:=preload("res://game/fauna.gd")
-const Regional:=preload("res://art/regional-fauna.webp")
-const Waters:=preload("res://art/regional-waters.webp")
-const Guardians:=preload("res://art/regional-guardians.webp")
+const Regional:=preload("res://art/fauna.png")
+const Guardians:=preload("res://art/guardians.png")
+const Battle:=preload("res://game/shoal_battle.gd")
+const Backdrop:=preload("res://game/backdrop.gd")
+const WATERS:=["Открытая вода","Ледяная линза","Горячее течение","Буй-наводчик","Жемчужный бутон","Водоворот"]
+const WEAKNESS:=["Уязвим всегда","Бить рикошетом","Открыт после резонанса","Щит гаснет по циклу","Сначала свита"]
+static var seas:Dictionary={}
+var picture:=Backdrop.new()
 const Common:=preload("res://art/shoal.png")
 const PAGE_SIZE:=4
 const CREAM:=Color("#fff2db")
@@ -36,20 +39,20 @@ var records:Dictionary={}
 var met:Dictionary={}
 const book:=Type.TITLE
 
+# Sprites are stored at the size they are drawn: 64px for the shoal, 128px for guardians.
+# Sprites are stored at the size they are drawn: 64px for the shoal, 128px for guardians.
+# Every sea has its own painting; only a few stay loaded.
 static func art(world:int,boss:=false)->Texture2D:
-	if world==0:return Water.Objects if boss else Water.Painting
-	if world>=3:return Guardians if boss else Waters
-	return Keepers if boss else Seas
+	if boss:return Guardians
+	if world==0:return Water.Painting
+	if not seas.has(world):
+		if seas.size()>=3:seas.clear()
+		seas[world]=load("res://art/seas/sea-%02d.webp"%world)
+	return seas[world]
 
 static func region(world:int,boss:=false)->Rect2:
-	var total:=Vector2(art(world,boss).get_size())
-	if world==0:return Water.KEEPER_ART if boss else Rect2(Vector2.ZERO,total)
-	if world>=3:return tile(art(world,boss),world,5,4)
-	if boss:
-		# The transparent gutter between the two silhouettes sits left of the midpoint.
-		return Rect2(0,0,550,total.y) if world==Campaign.SHELF else Rect2(550,0,total.x-550,total.y)
-	var half:=Vector2(total.x*.5,total.y)
-	return Rect2(Vector2((world-1)*half.x,0),half)
+	if boss:return tile(Guardians,world,5,4)
+	return Rect2(Vector2.ZERO,art(world).get_size())
 
 static func tile(sheet:Texture2D,index:int,columns:int,rows:int)->Rect2:
 	var cell:=Vector2(sheet.get_size())/Vector2(columns,rows)
@@ -65,6 +68,7 @@ func _ready()->void:
 	size=Vector2(480,864)
 	texture_filter=CanvasItem.TEXTURE_FILTER_NEAREST
 	met=Fauna.known(current,Campaign.STATIONS)
+	add_child(picture)
 	add_key("‹  В порт",Rect2(18,14,120,48),leave.emit)
 	previous=add_key("‹",Rect2(20,88,45,52),page_by.bind(-1))
 	following=add_key("›",Rect2(415,88,45,52),page_by.bind(1))
@@ -130,35 +134,51 @@ func _draw()->void:
 	draw_rect(Rect2(-global_position,get_viewport_rect().size),Color("#10262c"))
 	draw_string(font,Vector2(25,82),"МОРСКОЙ АТЛАС   /   МОРЕ %02d ИЗ %02d   /   ВИДОВ %d ИЗ %d"%[selected+1,Campaign.NAMES.size(),met.size(),Fauna.FIRST-1+Fauna.SPECIES.size()],HORIZONTAL_ALIGNMENT_LEFT,430,13,MINT)
 	draw_rect(Rect2(75+(selected%PAGE_SIZE)*86,139,73,3),GOLD)
-	var image_area:=Rect2(23,154,434,158 if fauna_open else 278)
-	var source:=region(selected)
-	var crop:=image_area.size*minf(source.size.x/image_area.size.x,source.size.y/image_area.size.y)
-	source=Rect2(source.get_center()-crop*.5,crop)
-	draw_texture_rect_region(art(selected),image_area,source)
+	var image_area:=Rect2(23,154,434,158 if fauna_open else 268)
+	picture.position=image_area.position;picture.size=image_area.size
+	picture.anchor=Vector2(.5,.3)
+	picture.show_art(art(selected),region(selected))
+	picture.queue_redraw()
+	draw_rect(image_area.grow(2),Color("#0a1a1f"),false,2)
 	if fauna_open:
 		draw_fauna(font)
 		return
-	draw_string(book,Vector2(23,483),Campaign.NAMES[selected],HORIZONTAL_ALIGNMENT_LEFT,437,33,CREAM)
+	draw_string(book,Vector2(23,462),Campaign.NAMES[selected],HORIZONTAL_ALIGNMENT_LEFT,437,33,CREAM)
 	var status:="Текущий курс"
 	if selected<current or (selected==current and completed):status="Пройдено"
 	elif selected>current:status="Предыдущее море · "+str(Campaign.SHORT[selected-1])
 	if records.has(str(selected)):status+="   ·   Рекорд %d"%int(records[str(selected)])
-	draw_string(font,Vector2(25,512),status,HORIZONTAL_ALIGNMENT_LEFT,430,16,GOLD)
-	draw_multiline_string(font,Vector2(25,547),Campaign.BRIEF[selected],HORIZONTAL_ALIGNMENT_LEFT,428,17,-1,CREAM)
+	draw_string(font,Vector2(25,489),status,HORIZONTAL_ALIGNMENT_LEFT,430,16,GOLD)
+	draw_multiline_string(font,Vector2(25,518),Campaign.BRIEF[selected],HORIZONTAL_ALIGNMENT_LEFT,428,17,3,CREAM)
+	# Two plates name what makes this sea different: its water and its guardian's weakness.
 	var names:Array=Campaign.STATIONS[selected]
+	var earned_total:=0
+	for i in names.size():earned_total+=int(stars.get("%d_%d"%[selected,i],0))
+	var facts:=[["ВОДА",WATERS[Battle.TERRAIN[selected]]],["СЛАБОСТЬ СТРАЖА",WEAKNESS[Campaign.rule(selected)]]]
+	for i in 2:
+		var plate:=Rect2(23+i*221,590,213,54)
+		draw_rect(plate,Color("#16323a"))
+		draw_rect(plate,Color("#3d6068"),false,2)
+		draw_rect(Rect2(plate.position,Vector2(4,plate.size.y)),GOLD if i==1 else MINT)
+		draw_string(font,plate.position+Vector2(14,20),facts[i][0],HORIZONTAL_ALIGNMENT_LEFT,195,13,MINT)
+		draw_string(Type.HUD,plate.position+Vector2(14,43),facts[i][1],HORIZONTAL_ALIGNMENT_LEFT,195,17,CREAM)
 	for i in names.size():
-		var p:=Vector2(39+i*402.0/(names.size()-1),656)
-		if i<names.size()-1:draw_line(p,p+Vector2(402.0/(names.size()-1),0),Color("#6b8781"),1.5)
-		draw_circle(p,5,GOLD if selected<current or (selected==current and i<=site) else Color("#738681"),true)
+		var p:=Vector2(39+i*402.0/(names.size()-1),682)
+		if i<names.size()-1:draw_line(p,p+Vector2(402.0/(names.size()-1),0),Color("#6b8781"),2)
+		var reached:bool=selected<current or (selected==current and i<=site)
+		draw_rect(Rect2(p-Vector2(6,6),Vector2(12,12)),Color("#0a1a1f"))
+		draw_rect(Rect2(p-Vector2(4,4),Vector2(8,8)),GOLD if reached else Color("#738681"))
 		var earned:int=stars.get("%d_%d"%[selected,i],0)
 		for k in earned:
-			var c:=p+Vector2((k-1)*9,-14)
+			var c:=p+Vector2((k-1)*9,-15)
 			var pts:=PackedVector2Array()
-			for j in 10:pts.append(c+Vector2.from_angle(-PI*.5+j*PI/5)*(3.6 if j%2==0 else 1.6))
+			for j in 10:pts.append(c+Vector2.from_angle(-PI*.5+j*PI/5)*(4.0 if j%2==0 else 1.8))
 			draw_colored_polygon(pts,GOLD)
-	draw_texture_rect_region(art(selected,true),Rect2(22,675,91,88),region(selected,true))
-	draw_string(font,Vector2(126,702),"СТРАЖ МОРЯ",HORIZONTAL_ALIGNMENT_LEFT,319,13,MINT)
-	draw_string(book,Vector2(125,742),Campaign.BOSSES[selected],HORIZONTAL_ALIGNMENT_LEFT,320,29,CREAM)
+	draw_texture_rect_region(art(selected,true),Rect2(24,704,64,64),region(selected,true))
+	draw_string(font,Vector2(102,728),"СТРАЖ МОРЯ",HORIZONTAL_ALIGNMENT_LEFT,200,14,MINT)
+	draw_string(book,Vector2(101,760),Campaign.BOSSES[selected],HORIZONTAL_ALIGNMENT_LEFT,250,27,CREAM)
+	draw_string(font,Vector2(340,728),"ЗВЁЗДЫ",HORIZONTAL_ALIGNMENT_RIGHT,116,14,MINT)
+	draw_string(book,Vector2(340,760),"%d / %d"%[earned_total,names.size()*3],HORIZONTAL_ALIGNMENT_RIGHT,116,27,GOLD if earned_total>0 else Color("#8fa3a0"))
 
 func draw_fauna(font:Font)->void:
 	draw_string(book,Vector2(24,353),Campaign.NAMES[selected],HORIZONTAL_ALIGNMENT_LEFT,435,30,CREAM)
@@ -170,6 +190,6 @@ func draw_fauna(font:Font)->void:
 		var y:=440+i*83
 		var seen:bool=met.has(kind)
 		# Species not met yet stay as silhouettes until the course reaches them.
-		draw_texture_rect_region(specimen_art(kind),Rect2(24,y+1,70,70),specimen_rect(kind),Color.WHITE if seen else Color("#0a1618"))
+		draw_texture_rect_region(specimen_art(kind),Rect2(27,y+4,64,64),specimen_rect(kind),Color.WHITE if seen else Color("#0a1618"))
 		draw_string(book,Vector2(104,y+23),Fauna.title(kind) if seen else "Неизвестный вид",HORIZONTAL_ALIGNMENT_LEFT,345,21,CREAM if seen else Color("#8fa3a0"))
 		draw_multiline_string(font,Vector2(104,y+47),Fauna.tip(kind) if seen else "Встретится дальше по курсу.",HORIZONTAL_ALIGNMENT_LEFT,344,15,2,MINT if seen else Color("#6f8783"))

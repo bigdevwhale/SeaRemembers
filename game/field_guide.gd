@@ -161,7 +161,9 @@ func _process(dt:float)->void:
 func specimen(index:int,center:Vector2,extent:float,alpha:=1.0)->void:
 	var cell:=Vector2(Creatures.get_size())*.5
 	var source:=Rect2(Vector2(index%2,floori(index/2.0))*cell,cell)
-	draw_texture_rect_region(Creatures,Rect2(center-Vector2.ONE*extent*.5,Vector2.ONE*extent),source,Color(1,1,1,alpha))
+	# Whole multiples of the 64px art: triple size for the portrait, half size inside diagrams.
+	extent=192.0 if extent>100 else 32.0
+	draw_texture_rect_region(Creatures,Rect2((center-Vector2.ONE*extent*.5).round(),Vector2.ONE*extent),source,Color(1,1,1,alpha))
 
 func label(caption:String,at:Vector2,px:int,ink:Color,width:float,align:=HORIZONTAL_ALIGNMENT_LEFT)->void:
 	draw_string(font,at,caption,align,width,px,ink)
@@ -216,13 +218,13 @@ func draw_exercise()->void:
 				else:
 					draw_dashed_line(p-Vector2(40,0),p+Vector2(40,0),SEA,1.4,6,true)
 				if answer==i:
-					draw_texture_rect_region(Water.Objects,Rect2(p+Vector2(-20,5),Vector2(40,26)),Water.SUB_ART)
+					draw_texture_rect_region(Water.Sub,Rect2((p+Vector2(-24,2)).round(),Vector2(48,32)),Water.SUB_SMALL)
 			Battle.MINE:
 				specimen(selected,p,48)
 				if i==solution:
 					specimen(Battle.JELLY,p-Vector2(49,9),32)
 					specimen(Battle.JELLY,p+Vector2(48,9),34)
-				if answer==i:draw_arc(p,55,0,TAU,48,accent,1.6,true)
+				if answer==i:draw_arc(p,55,0,TAU,48,accent,1.6,false)
 			Battle.CRAB:
 				var start:=p+Vector2(18,30)
 				var end:=p+Vector2(18,-12)
@@ -239,9 +241,9 @@ func draw_exercise()->void:
 
 func callout(caption:String,pin:Vector2,elbow:Vector2,right:bool)->void:
 	var end:=Vector2(450 if right else 46,elbow.y)
-	draw_polyline(PackedVector2Array([pin,elbow,end]),Color("#b5cfc4bb"),1,true)
+	draw_polyline(PackedVector2Array([pin,elbow,end]),Color("#b5cfc4bb"),1,false)
 	draw_circle(pin,2.5,CREAM,true)
-	draw_arc(pin,3,0,TAU,12,Color("#9a7557"),1,true)
+	draw_arc(pin,3,0,TAU,12,Color("#9a7557"),1,false)
 	var left:=end.x if not right else elbow.x-8
 	label(caption,Vector2(left,elbow.y-6),16,FOAM,450-left if right else 110,HORIZONTAL_ALIGNMENT_RIGHT if right else HORIZONTAL_ALIGNMENT_LEFT)
 
@@ -252,7 +254,7 @@ func draw_maneuver()->void:
 	match selected:
 		Battle.JELLY,Battle.RAY:
 			var ship:=target+Vector2(96*smoothstep(.35,.68,phase),0)
-			draw_texture_rect_region(Water.Objects,Rect2(ship-Vector2(21,13),Vector2(42,27)),Water.SUB_ART)
+			draw_texture_rect_region(Water.Sub,Rect2((ship-Vector2(24,16)).round(),Vector2(48,32)),Water.SUB_SMALL)
 			draw_dashed_line(enemy,target,Color("#d59a70"),1.8,5,true)
 			if selected==Battle.RAY:
 				specimen(selected,enemy.lerp(target,advance),44)
@@ -268,7 +270,7 @@ func draw_maneuver()->void:
 			if phase<.45:
 				specimen(selected,mine,41)
 				draw_circle(Vector2(239,689).lerp(mine,phase/.45),4,SEA,true)
-			else:draw_arc(mine,5+blast*66,0,TAU,64,Color(1,.70,.37,1-blast*.85),3,true)
+			else:draw_arc(mine,5+blast*66,0,TAU,64,Color(1,.70,.37,1-blast*.85),3,false)
 		Battle.CRAB:
 			var start:=Vector2(144,683)
 			var wall:=Vector2(66,656)
@@ -276,7 +278,7 @@ func draw_maneuver()->void:
 			draw_line(Vector2(65,606),Vector2(65,690),Color("#cba176"),3)
 			draw_dashed_line(start,wall,SEA,1.5,5,true)
 			draw_dashed_line(wall,crab,SEA,1.5,5,true)
-			draw_texture_rect_region(Water.Objects,Rect2(start-Vector2(18,9),Vector2(36,22)),Water.SUB_ART)
+			draw_texture_rect_region(Water.Sub,Rect2((start-Vector2(24,16)).round(),Vector2(48,32)),Water.SUB_SMALL)
 			specimen(selected,crab,44)
 			var ball:=start.lerp(wall,clampf(phase/.37,0,1)) if phase<.37 else wall.lerp(crab,clampf((phase-.37)/.48,0,1))
 			draw_circle(ball,5,SEA,true)

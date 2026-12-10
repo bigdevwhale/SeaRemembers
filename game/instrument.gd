@@ -43,7 +43,7 @@ func _draw() -> void:
 		for i in 39:
 			var envelope:=pow(sin(PI*i/38.0),2)
 			points.append(Vector2(size.x-111+i*2.15,31+sin(i*1.52+clock*3)*cos(i*.47-clock)*envelope*9))
-		draw_polyline(points,Color("#73e9cc"),1.7,true)
+		draw_polyline(points,Color("#73e9cc"),1.7,false)
 	elif face=="dial":
 		var mid:=size.x/2
 		for i in range(-16,17):

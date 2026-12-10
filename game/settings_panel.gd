@@ -62,4 +62,4 @@ func _draw()->void:
 		draw_style_box(Cabin.plate(on),track)
 		var knob:=Vector2(track.end.x-14 if on else track.position.x+14,track.get_center().y)
 		draw_circle(knob,10,CREAM if on else MUTED,true)
-		draw_arc(knob,10,0,TAU,24,Cabin.INK,1.5,true)
+		draw_arc(knob,10,0,TAU,24,Cabin.INK,1.5,false)

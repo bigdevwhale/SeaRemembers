@@ -12,6 +12,16 @@ func check(ok:bool,reason:String)->void:
 		failed=true
 		printerr("CHECK FAILED: ",reason)
 
+# The pilot goes for most falling balls a little off-centre, as a player would, and sweeps when none are near.
+func catching_course(game,sweep:float)->float:
+	var soonest:=INF
+	var goal:=sweep
+	for shot in game.balls:
+		if shot.v.y>0 and fmod(absf(shot.p.x)*7.3+shot.life*3.1,1.0)<.7:
+			var eta:float=(game.DECK-shot.p.y)/shot.v.y
+			if eta<soonest and eta<.9:soonest=eta;goal=game.landing_x(shot)+sin(game.time*2.3)*22
+	return goal
+
 func run()->void:
 	if OS.get_environment("HARBOR_TEST_PROFILE")!="isolated":
 		quit(2);return
@@ -145,7 +155,7 @@ func run()->void:
 			choices+=1
 			continue
 		var before:=Vector2i(game.station,game.wave)
-		game.target_x=240+sin(game.time*.83+retries*1.7)*186
+		game.target_x=catching_course(game,240+sin(game.time*.83+retries*1.7)*186)
 		if game.warning_left>0 or game.beam_left>0:
 			for lane in game.beam_lanes():
 				if absf(game.target_x-lane)<60:game.target_x=lane+(90 if lane<240 else -90)
@@ -210,7 +220,7 @@ func run()->void:
 			if game.station==Battle.Campaign.last_station(world) and game.wave==2 and game.time==0:
 				for enemy in game.enemies:
 					if enemy.kind==Battle.KEEPER:met_boss=true
-			game.target_x=240+sin(game.time*.83+sea_retries*1.7)*186
+			game.target_x=catching_course(game,240+sin(game.time*.83+sea_retries*1.7)*186)
 			if game.warning_left>0 or game.beam_left>0:
 				for lane in game.beam_lanes():
 					if absf(game.target_x-lane)<60:game.target_x=lane+(90 if lane<240 else -90)
@@ -315,6 +325,45 @@ func run()->void:
 	forge.install(forge.STORM_ICE)
 	check(forge.levels[forge.ARC]==0 and forge.levels[forge.CRYO]==0 and forge.slots_used()==2 and forge.owned_trait(forge.ARC)==4,"fusion replaces its parts")
 	# Experience: kills fill the bar and queue level-ups.
+	# A caught ball is tempered: it hits harder, up to three catches.
+	var smith:=Battle.new()
+	smith.start_wave();smith.balls.clear()
+	smith.balls.append({"p":Vector2(smith.x+30,smith.DECK-3),"v":Vector2(0,430),"life":2.0,"last":-1,"power":1.0,"bank":0,"relay":false,"gold":false,"pierce":0})
+	for i in 5:
+		smith.balls[0].p=Vector2(smith.x+30,smith.DECK-3);smith.balls[0].v=Vector2(0,430)
+		smith.move_balls(.02)
+	check(smith.balls[0].temper==smith.TEMPER_MAX and absf(smith.balls[0].power-(1.0+smith.TEMPER_MAX*smith.TEMPER_POWER))<.01,"catches temper a ball up to the limit")
+	# A guardian fights in three phases: each third stuns it, calls a rank and speeds it up.
+	var duel:=Battle.new()
+	duel.world=5;duel.station=2;duel.wave=2;duel.start_wave()
+	var guardian:Dictionary={}
+	for e in duel.enemies:
+		if e.kind==duel.KEEPER:guardian=e
+	var company:=duel.enemies.size()
+	duel.hostile.append({"p":Vector2(100,300),"v":Vector2.DOWN})
+	duel.hurt(guardian,guardian.max*.4)
+	check(duel.boss_phase==1 and duel.stagger>0 and duel.hostile.is_empty() and duel.enemies.size()==company+4,"guardian enters its second phase")
+	duel.hurt(guardian,guardian.max*.3)
+	check(duel.boss_phase==2 and duel.enemies.size()==company+9,"guardian enters its last phase")
+	duel.stagger=0;duel.boss_timer=.01;duel.tick(.02);duel.warning_left=.01;duel.tick(.02)
+	check(duel.fury_wait>0,"last phase follows every attack with an aimed burst")
+	# The third wave of a station is led by a pack leader that drops three pearls.
+	var pack:=Battle.new()
+	pack.world=4;pack.station=0;pack.wave=2;pack.start_wave()
+	var leader:Dictionary={}
+	for e in pack.enemies:
+		if e.get("elite",false):leader=e
+	check(not leader.is_empty() and leader.max>20,"third wave has a pack leader")
+	pack.wrecks=3;pack.hurt(leader,leader.hp+1)
+	check(pack.pearls.size()>=3,"pack leader drops pearls")
+	# The last of a shoal draws the balls in, so a wave does not drag.
+	var hunt:=Battle.new()
+	hunt.start_wave();hunt.ranks_left=0
+	while hunt.enemies.size()>1:hunt.enemies.pop_back()
+	hunt.enemies[0].p=Vector2(100,200);hunt.balls.clear()
+	hunt.balls.append({"p":Vector2(380,500),"v":Vector2.UP*430,"life":3.0,"last":-1,"power":1.0,"bank":0,"relay":false,"gold":false,"pierce":0})
+	for i in 30:hunt.move_balls(1.0/60)
+	check(hunt.balls.is_empty() or hunt.balls[0].v.x<-60,"balls home in on the last of the shoal")
 	var learner:=Battle.new()
 	learner.start_wave()
 	learner.earn_xp(learner.xp_needed()+.5)

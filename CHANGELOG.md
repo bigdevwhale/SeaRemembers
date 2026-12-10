@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.11.0] - 2026-12-11
+
+Gameplay
+- The sonar fires more slowly and every catch tempers a ball (up to three times), so catching is now the main source of damage.
+- Guardians fight in three phases with a hull bar across the top of the water. At each third they are stunned, call a rank of the shoal and attack faster; the last phase adds an aimed burst after every attack. Their hull is weighed by weakness, so every fight lasts about a minute.
+- Shoals arrive in five formations, and the third wave of a station is led by a crowned pack leader that drops three pearls.
+- When three or fewer enemies remain, the sonar leads balls onto them, so a wave no longer drags.
+- Experience comes faster, and one level-up card always continues a ball type already on board, so fusions can be built on purpose.
+- Supply cards (hull patch, full resonance charge, trophy) appear when the hull is nearly gone or nothing is left to upgrade.
+- From the second retry of a wave the hull gets one more plate and the resonance is fully charged.
+
+Look
+- Every sea has a new, finely drawn backdrop, shown on its own smooth layer.
+- Balls, enemy shots, pearls and sparks are pixel sprites. Each ball type has its own silhouette, and a fusion shows both parent colours.
+- Creatures are drawn at their native 64px and guardians at 128px. The Keeper, the Mirrorer and the Crucible are redrawn to match the other guardians, and the bathyscaphe has a new sprite.
+- The shipyard is a harbour scene: lots that are not built stay in the dark and light up when built, and every building has its own picture.
+- The sea chart names each sea's water feature and its guardian's weakness and counts the stars. Instrument lettering is larger.
+
 ## [0.10.0] - 2026-12-10
 
 First public release.

@@ -201,14 +201,17 @@ func _draw()->void:
 	for i in 16:
 		var phase:=fposmod(elapsed*.065+i*.131,1)
 		var p:=Vector2(49+fposmod(i*113,385)+sin(phase*6+i)*7,552-phase*222)
-		draw_arc(p,1.3+(i%3)*1.15,0,TAU,13,Color(.75,1,.97,.4*sin(phase*PI)),1,true)
+		draw_arc(p,1.3+(i%3)*1.15,0,TAU,13,Color(.75,1,.97,.4*sin(phase*PI)),1,false)
 	var chapter_y:=18-minf(50,maxf(0,global_position.y))
+	# A dark plate keeps the sea's name readable over the logo.
+	var plate_w:=Type.HUD.get_string_size(Campaign.NAMES[world],HORIZONTAL_ALIGNMENT_LEFT,-1,16).x+28
+	draw_rect(Rect2(18,chapter_y+1,plate_w,28),Color("#071722c8"))
 	draw_rect(Rect2(24,chapter_y+6,3,18),AMBER)
 	lettering(Campaign.NAMES[world],Vector2(36,chapter_y+22),16,IVORY,249,HORIZONTAL_ALIGNMENT_LEFT,true)
 	draw_audio()
 	# The glowing pin follows the saved combat checkpoint.
 	var route_y:=579.0
-	lettering("МОРЕ %02d / %02d"%[world+1,Campaign.NAMES.size()],Vector2(33,route_y-32),13,SEA,140,HORIZONTAL_ALIGNMENT_LEFT,true)
+	lettering("МОРЕ %02d / %02d"%[world+1,Campaign.NAMES.size()],Vector2(33,route_y-32),16,SEA,160,HORIZONTAL_ALIGNMENT_LEFT,true)
 	lettering("Карта морей  ›",Vector2(257,route_y-32),17,IVORY,190,HORIZONTAL_ALIGNMENT_RIGHT,true)
 	var gap:=384.0/Campaign.last_station(world)
 	for i in Campaign.STATIONS[world].size():
@@ -217,9 +220,9 @@ func _draw()->void:
 			var q:=Vector2(p.x+gap,route_y+sin((i+1)*1.1)*5)
 			draw_dashed_line(p,q,SEA if i<site else Color("#729396"),1.7,5,true)
 		draw_circle(p,6,NIGHT,true)
-		draw_arc(p,6,0,TAU,20,AMBER if i==site else PALE,1.6,true)
+		draw_arc(p,6,0,TAU,20,AMBER if i==site else PALE,1.6,false)
 		if i<=site:draw_circle(p,3,AMBER if i==site else SEA,true)
-		if i==site:draw_arc(p,10+sin(elapsed*3)*1.5,0,TAU,26,AMBER,1.5,true)
+		if i==site:draw_arc(p,10+sin(elapsed*3)*1.5,0,TAU,26,AMBER,1.5,false)
 		var earned:int=stars.get("%d_%d"%[world,i],0)
 		if earned>0:
 			for k in 3:tiny_star(p+Vector2((k-1)*8,15),3.3,AMBER if k<earned else Color("#5d7376"))
@@ -246,12 +249,12 @@ func _draw()->void:
 		if pressed_key==id:r.position.y+=2
 		if pressed_key==id:draw_rect(r,Color("#ffffff14"))
 		match i:
-			0:show_creature(r.position+Vector2(24,34),0,38)
-			1:draw_texture_rect_region(Water.Objects,Rect2(r.position+Vector2(4,16),Vector2(40,26)),Water.SUB_ART)
-			2:draw_texture_rect_region(Water.Objects,Rect2(r.position+Vector2(6,14),Vector2(36,36)),Water.POD_ART)
-		lettering(["Атлас","Верфь","Архив"][i],r.position+Vector2(48,32),17,IVORY,90,HORIZONTAL_ALIGNMENT_LEFT,true)
+			0:show_creature(r.position+Vector2(24,34),0,32)
+			1:draw_texture_rect_region(Water.Sub,Rect2(r.position+Vector2(0,18),Vector2(48,32)),Water.SUB_SMALL)
+			2:draw_texture_rect_region(Water.Objects,Rect2(r.position+Vector2(10,22),Vector2(27,24)),Water.POD_ART)
+		lettering(["Атлас","Верфь","Архив"][i],r.position+Vector2(52,32),19,IVORY,90,HORIZONTAL_ALIGNMENT_LEFT,true)
 		var note:String=["Бестиарий","Жемчуг %d"%bank,"Сонар +%d%%"%(echo*3) if echo>0 else "Головоломки"][i]
-		lettering(note,r.position+Vector2(48,50),13,SEA if i==1 or (i==2 and echo>0) else PALE,90)
+		lettering(note,r.position+Vector2(52,52),15,SEA if i==1 or (i==2 and echo>0) else PALE,90)
 
 func bottom_rect(i:int)->Rect2:
 	return Rect2(26+i*145,782,138,69)
@@ -265,11 +268,11 @@ func tiny_star(center:Vector2,radius:float,color:Color)->void:
 func draw_audio()->void:
 	var p:=Vector2(435,34)
 	draw_circle(p,22,Color("#102735e8"),true)
-	draw_arc(p,22,0,TAU,40,Color("#a58b60"),1.5,true)
+	draw_arc(p,22,0,TAU,40,Color("#a58b60"),1.5,false)
 	for i in 8:
 		var dir:=Vector2.from_angle(i*TAU/8+.2)
-		draw_line(p+dir*7,p+dir*12,IVORY,4,true)
-	draw_arc(p,8,0,TAU,24,IVORY,3,true)
+		draw_line(p+dir*7,p+dir*12,IVORY,4,false)
+	draw_arc(p,8,0,TAU,24,IVORY,3,false)
 	draw_circle(p,3,IVORY,true)
 
 func launch_lever(r:Rect2,caption:String)->void:
@@ -277,12 +280,12 @@ func launch_lever(r:Rect2,caption:String)->void:
 	r.position.y+=down
 	draw_style_box(Cabin.plate(true),r)
 	var p:=r.position+Vector2(44,r.size.y*.5)
-	draw_arc(p,14,0,TAU,40,Cabin.INK,2.4,true)
+	draw_arc(p,14,0,TAU,40,Cabin.INK,2.4,false)
 	for i in 8:
 		var ray:=Vector2.from_angle(i*TAU/8+.15)
-		draw_line(p+ray*3,p+ray*18,Cabin.INK,1.8,true)
+		draw_line(p+ray*3,p+ray*18,Cabin.INK,1.8,false)
 	draw_circle(p,3,Cabin.INK,true)
 	lettering(caption,r.position+Vector2(83,r.size.y*.5+8),24,Cabin.INK,r.size.x-120,HORIZONTAL_ALIGNMENT_LEFT,true)
 	var tip:=Vector2(r.end.x-28,r.get_center().y)
-	draw_line(tip-Vector2(16,0),tip,Cabin.INK,2,true)
-	draw_polyline(PackedVector2Array([tip-Vector2(6,6),tip,tip+Vector2(-6,6)]),Cabin.INK,2,true)
+	draw_line(tip-Vector2(16,0),tip,Cabin.INK,2,false)
+	draw_polyline(PackedVector2Array([tip-Vector2(6,6),tip,tip+Vector2(-6,6)]),Cabin.INK,2,false)

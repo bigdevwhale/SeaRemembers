@@ -1,10 +1,15 @@
 extends Node2D
 
-const Painting = preload("res://art/harbor.png")
+const Painting = preload("res://art/seas/sea-00.webp")
+const Backdrop = preload("res://game/backdrop.gd")
+var painting := Backdrop.new()
 const Objects = preload("res://art/harbor_objects.png")
-const SUB_ART := Rect2(0,10,62,41)
+const Sub = preload("res://art/bathyscaphe.png")
+const Guardians = preload("res://art/guardians.png")
+# The bathyscaphe at battle size and at half size for diagrams.
+const SUB_BIG := Rect2(0,0,96,64)
+const SUB_SMALL := Rect2(96,0,48,32)
 const POD_ART := Rect2(74,7,54,48)
-const KEEPER_ART := Rect2(9,72,44,56)
 const SHIP_ART := Rect2(64,80,64,48)
 const Voyage = preload("res://game/voyage.gd")
 const GOLD := Color("#f1bc72")
@@ -21,6 +26,10 @@ var ripple_color:=SEA
 func _ready() -> void:
 	texture_filter=CanvasItem.TEXTURE_FILTER_NEAREST
 	harbor=get_parent()
+	# The painting is shown smoothly on its own layer under the pixel sprites.
+	painting.show_behind_parent=true
+	painting.show_art(Painting)
+	add_child(painting)
 
 func _process(dt: float) -> void:
 	if harbor.mode not in ["pause","title"]:
@@ -54,6 +63,7 @@ func vignette(y1: float,y2: float,from: Color,to: Color) -> void:
 	draw_polygon(p,PackedColorArray([from,from,to,to]))
 
 func _draw() -> void:
+	painting.visible=false
 	if not is_instance_valid(harbor):return
 	var stage: int=harbor.station
 	if harbor.mode=="title":return
@@ -63,7 +73,8 @@ func _draw() -> void:
 	var cover:float=maxf(harbor.size.x/480.0,harbor.size.y/864.0)
 	var sz:=Vector2(500,890)*zoom*cover
 	var offset:=(Vector2(480,864)-sz)*0.5+Vector2(sin(sea_time*0.12)*2,cos(sea_time*0.13)*2)
-	draw_texture_rect(Painting,Rect2(offset,sz),false)
+	painting.visible=true
+	painting.position=offset;painting.size=sz
 	draw_rect(Rect2(-position,harbor.size),Color(0.02,0.12,0.16,0.26))
 	if position.y>0:
 		vignette(-position.y,0,Color("#051820de"),Color("#051820e8"))
@@ -214,11 +225,11 @@ func draw_sub() -> void:
 	draw_set_transform(p,0)
 	var beam:=PackedVector2Array([Vector2(39,7),Vector2(147,-22),Vector2(147,19)])
 	draw_polygon(beam,PackedColorArray([Color("#ffe09c68"),Color("#ffe09c00"),Color("#ffe09c00")]))
-	draw_texture_rect_region(Objects,Rect2(-43,-31,86,57),SUB_ART)
+	draw_texture_rect_region(Sub,Rect2(-48,-38,96,64),SUB_BIG)
 	draw_set_transform(Vector2.ZERO,0)
 
 func keeper() -> void:
 	var bob:=sin(sea_time*.8)*1.6
-	draw_texture_rect_region(Objects,Rect2(165,114+bob,150,155),KEEPER_ART)
+	draw_texture_rect_region(Guardians,Rect2(176,roundf(128+bob),128,128),Rect2(0,0,128,128))
 	halo(Vector2(240,168+bob),23,GOLD if harbor.gate_open else Color.CORAL)
 
