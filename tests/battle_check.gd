@@ -25,6 +25,29 @@ func catching_course(game,sweep:float)->float:
 func run()->void:
 	if OS.get_environment("HARBOR_TEST_PROFILE")!="isolated":
 		quit(2);return
+	# A new player is shown the prologue before the first dive, once.
+	for stale in ["user://shoal.cfg","user://shoal.cfg.bak","user://settings.cfg"]:
+		if FileAccess.file_exists(stale):DirAccess.remove_absolute(stale)
+	var first=Harbor.instantiate()
+	root.add_child(first)
+	await process_frame
+	first.port.targets.get_node("Dive").pressed.emit()
+	var opening=first.port.journal
+	check(opening!=null and opening.chapter==0 and first.combat==null,"first dive opens the prologue")
+	var pictures:={}
+	for i in 12:
+		if not is_instance_valid(first.port) or not is_instance_valid(first.port.journal):break
+		pictures[first.port.journal.Story.plate(0,first.port.journal.page)]=true
+		first.port.journal.controls.get_node("Next").pressed.emit()
+	check(pictures.size()==4,"prologue is told over four pictures")
+	check(first.combat!=null and first.combat.Settings.noted("prologue"),"prologue leads into the first dive")
+	first.leave_battle()
+	await process_frame
+	first.port.targets.get_node("Dive").pressed.emit()
+	check(first.combat!=null,"prologue is not repeated")
+	first.leave_battle()
+	root.remove_child(first);first.queue_free()
+	await process_frame
 	# A 0.6 checkpoint has no world or rig fields.
 	var old_save:=ConfigFile.new()
 	old_save.set_value("battle","site",1);old_save.set_value("battle","wave",2)
@@ -131,9 +154,10 @@ func run()->void:
 					h.enter_battle()
 					deck=h.combat;game=deck.sim
 					check(deck.reader.chapter==current and deck.reader.page==1,"resume mid-transmission")
-				deck.reader.controls.get_node("Next").pressed.emit()
-				deck.reader.controls.get_node("Next").pressed.emit()
-				check(deck.reader==null and game.phase=="prize","story returns to pending reward")
+				var turns:=0
+				while is_instance_valid(deck.reader) and turns<12:
+					deck.reader.controls.get_node("Next").pressed.emit();turns+=1
+				check(deck.reader==null and game.phase=="prize" and turns==3,"story returns to pending reward")
 			if choices==0:
 				h.pause_game()
 				await process_frame

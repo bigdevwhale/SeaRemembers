@@ -18,6 +18,8 @@ const GOLD:=Color("#ffd48e")
 const MINT:=Color("#a3e2d4")
 var sound_bank
 var from_port:=false
+# Caption of the last page's button when the scene leads somewhere else than the journal or the results.
+var finale:=""
 var unlocked:=0
 var chapter:=-1
 var page:=0
@@ -113,6 +115,7 @@ func build_controls()->void:
 		var title:="Дальше"
 		if page==Story.BEATS[chapter].size()-1:
 			title="В журнал" if from_port else ("Итог погружения" if chapter>=3 else "К трофею")
+			if finale!="":title=finale
 		story_button("Next",title+"    ›",Rect2(238,774,216,55),turn.bind(1),true)
 	queue_redraw()
 
@@ -229,10 +232,13 @@ func draw_ticket()->void:
 	draw_texture_rect(Ticket,Rect2(paper.position+Vector2(1,5),paper.size),false,Color("#060f14a0"))
 	draw_texture_rect(Ticket,paper,false)
 	draw_string(Type.HUD,Vector2(77,576),str(beat[0]).to_upper(),HORIZONTAL_ALIGNMENT_LEFT,225,16,VERMILION)
-	for i in Story.BEATS[chapter].size():
-		var p:=Vector2(372+i*15,570)
-		draw_arc(p,4,0,TAU,18,VERMILION,1.3,false)
-		if i<=page:draw_circle(p,2.4,VERMILION,true)
+	# Page marks end at the ticket's right edge and close up when a scene is long.
+	var count:int=Story.BEATS[chapter].size()
+	var gap:=15.0 if count<=4 else 11.0
+	for i in count:
+		var p:=Vector2(417-(count-1-i)*gap,570)
+		draw_rect(Rect2(p-Vector2(4,4),Vector2(8,8)),VERMILION,false,1)
+		if i<=page:draw_rect(Rect2(p-Vector2(2,2),Vector2(4,4)),VERMILION)
 	var px:=dialogue_size(beat[1])
 	var baseline:=DIALOGUE.position+Vector2(0,body.get_ascent(px))
 	draw_multiline_string(body,baseline,beat[1],HORIZONTAL_ALIGNMENT_LEFT,DIALOGUE.size.x,px,-1,INK)
@@ -270,10 +276,18 @@ func _draw()->void:
 			draw_rect(Rect2(track.position.x,track.position.y+(track.size.y-span)*scroll/limit,3,span),MINT)
 		return
 	var image_rect:=Rect2(screen.position,Vector2(screen.size.x,660-screen.position.y))
-	painting(chapter,image_rect,1.0+.018*(1-exp(-age*.25))+page*.008)
+	var zoom:=1.0+.018*(1-exp(-age*.25))+(page%3)*.008
+	var plate:=Story.plate(chapter,page)
+	if plate!="":
+		if not scenes.has(plate):scenes[plate]=load("res://art/journal/%s.webp"%plate)
+		var art:Texture2D=scenes[plate]
+		var whole:=Vector2(art.get_size())
+		var crop:=image_rect.size*minf(whole.x/image_rect.size.x,whole.y/image_rect.size.y)/zoom
+		draw_texture_rect_region(art,image_rect,Rect2((whole-crop)*Vector2(.5,.42),crop))
+	else:painting(chapter,image_rect,zoom)
 	shade(Rect2(screen.position.x,354,screen.size.x,306),Color("#08191c00"),Color("#08191c"))
-	draw_string_outline(Type.HUD,Vector2(25,465),Story.LOCATIONS[chapter].to_upper(),HORIZONTAL_ALIGNMENT_LEFT,430,14,3,Color("#192b2d"))
-	draw_string(Type.HUD,Vector2(25,465),Story.LOCATIONS[chapter].to_upper(),HORIZONTAL_ALIGNMENT_LEFT,430,14,GOLD)
+	draw_string_outline(Type.HUD,Vector2(25,465),Story.place(chapter,page).to_upper(),HORIZONTAL_ALIGNMENT_LEFT,430,14,3,Color("#192b2d"))
+	draw_string(Type.HUD,Vector2(25,465),Story.place(chapter,page).to_upper(),HORIZONTAL_ALIGNMENT_LEFT,430,14,GOLD)
 	draw_string_outline(book,Vector2(23,507),Story.TITLES[chapter],HORIZONTAL_ALIGNMENT_LEFT,436,39,4,Color("#19272b"))
 	draw_string(book,Vector2(23,507),Story.TITLES[chapter],HORIZONTAL_ALIGNMENT_LEFT,436,39,CREAM)
 	draw_ticket()

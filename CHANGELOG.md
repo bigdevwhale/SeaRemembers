@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.0] - 2026-12-11
+
+Story
+- A new player now sees the prologue before the first dive. It runs for ten pages over four pictures, three of them new, and tells what happened to the harbour, who Nika is looking for, and what the bathyscaphe, the shoals and the guardians are. It can be skipped and stays in the journal.
+- Every other journal scene has a fourth line. They add the story of Nika's father at the weather tower and explain what each guardian has been keeping.
+- Nika speaks over the radio at the start of every station: 68 new lines across the 20 seas. Her gameplay tips moved to the second wave.
+- Every guardian speaks as it enters its second and third phase.
+
 ## [0.11.0] - 2026-12-11
 
 Gameplay

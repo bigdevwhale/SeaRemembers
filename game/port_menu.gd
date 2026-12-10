@@ -16,6 +16,7 @@ const Combat=preload("res://game/combat_deck.gd")
 const Cabin:=preload("res://game/cabin_finish.gd")
 const Reader:=preload("res://game/story_reader.gd")
 const Story:=preload("res://game/harbor_story.gd")
+const Settings:=preload("res://game/settings.gd")
 const SettingsSheet:=preload("res://game/settings_panel.gd")
 const BaseSheet:=preload("res://game/base_panel.gd")
 const IVORY:=Color("#fff0cf")
@@ -92,6 +93,22 @@ func open_journal()->void:
 	sound_bank.play_note("lock")
 	queue_redraw()
 
+# A new player sees the prologue before the first dive. Later it stays in the journal.
+func start_dive()->void:
+	if Settings.noted("prologue") or Combat.read_checkpoint(ConfigFile.new()):
+		dive.emit();return
+	targets.hide()
+	journal=Reader.new()
+	journal.chapter=0;journal.finale="К погружению"
+	journal.sound_bank=sound_bank
+	journal.closed.connect(func():
+		Settings.note("prologue")
+		close_journal()
+		dive.emit())
+	add_child(journal)
+	sound_bank.play_note("lock")
+	queue_redraw()
+
 func close_journal()->void:
 	remove_child(journal);journal.queue_free();journal=null
 	targets.show()
@@ -162,7 +179,7 @@ func navigation()->void:
 		targets.remove_child(old);old.queue_free()
 	zone("Settings",Rect2(407,10,57,51),"Настройки",open_settings)
 	zone("Chart",Rect2(25,510,430,122),"Карта морей",open_chart)
-	zone("Dive",Rect2(26,637,428,77),"Продолжить погружение",dive.emit)
+	zone("Dive",Rect2(26,637,428,77),"Продолжить погружение",start_dive)
 	zone("Journal",Rect2(26,718,428,59),"Судовой журнал",open_journal)
 	zone("Atlas",bottom_rect(0),"Атлас стаи",set_atlas.bind(true))
 	zone("Base",bottom_rect(1),"Верфь",open_base)

@@ -114,7 +114,7 @@ func load_run()->void:
 	if not read_checkpoint(c):
 		begin_wave();return
 	seen_scenes=int(c.get_value("story","seen",0))
-	story_page=clampi(int(c.get_value("story","page",0)),0,2)
+	story_page=maxi(0,int(c.get_value("story","page",0)))
 	sim.world=clampi(int(c.get_value("battle","world",0)),0,Campaign.NAMES.size()-1)
 	sim.rig=clampi(int(c.get_value("battle","rig",-1)),-1,3)
 	sim.station=clampi(int(c.get_value("battle","site",0)),0,Campaign.last_station(sim.world))
@@ -230,14 +230,17 @@ func queue_radio()->void:
 			[0,1]:hint("Поймайте шар серединой днища — он станет золотым.")
 			[0,2]:hint("При 100% коснитесь реактора: разряд гасит вражеские снаряды.")
 			[1,0]:hint("Буй направляет шар в ближайшую цель.")
-			_:if sim.wave==0:hint(Campaign.NIKA_LINES[(sim.station*3)%Campaign.NIKA_LINES.size()])
+		if sim.has_elite():hint("В стае вожак с короной. С него падает три жемчужины.")
+		if sim.wave==0 and Campaign.chatter(0,sim.station)!="":say("НИКА",Campaign.chatter(0,sim.station))
 		return
 	if sim.has_elite():
 		hint("В стае вожак с короной. С него падает три жемчужины.")
 	elif sim.station==0 and sim.wave==0:
 		hint(sim.TERRAIN_TIPS[sim.terrain()])
-	elif sim.wave==0:
+	elif sim.wave==1:
 		hint(Campaign.NIKA_LINES[(sim.world*3+sim.station)%Campaign.NIKA_LINES.size()])
+	# The story goes on over the radio at the start of every station.
+	if sim.wave==0:say("НИКА",Campaign.chatter(sim.world,sim.station))
 
 # Cards: a fusion comes first when two ball types are maxed; new ball types need a free slot.
 func roll_offer()->void:
@@ -287,6 +290,7 @@ func feedback(kind:String)->void:
 			hitstop=.16;shake=7;Settings.vibrate(70)
 			radio.clear();radio_age=0
 			hint(PHASE_HINTS[sim.boss_phase])
+			say(Campaign.BOSSES[sim.world].to_upper(),Campaign.BOSS_VOICES[sim.world][sim.boss_phase-1],"boss")
 		"hurt":shake=8;Settings.vibrate(90)
 		"shield":shake=4;Settings.vibrate(30)
 		"perfect":shake=maxf(shake,2);Settings.vibrate(15)
@@ -476,7 +480,7 @@ func rebuild()->void:
 	if scene_id>=0:
 		set_process(false)
 		reader=Reader.new()
-		reader.sound_bank=sound_bank;reader.chapter=scene_id;reader.page=story_page
+		reader.sound_bank=sound_bank;reader.chapter=scene_id;reader.page=mini(story_page,Story.BEATS[scene_id].size()-1)
 		reader.page_changed.connect(func(value:int):story_page=value;save_run())
 		reader.closed.connect(finish_scene.bind(scene_id))
 		add_child(reader)

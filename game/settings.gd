@@ -30,8 +30,23 @@ static func set_flag(key:String,on:bool)->void:
 	ensure()
 	values[key]=on
 	var c:=ConfigFile.new()
+	c.load(PATH)
 	for k in KEYS:c.set_value("settings",k,values[k])
 	c.save(PATH)
 
 static func vibrate(ms:int)->void:
 	if get_flag("vibration") and OS.has_feature("mobile"):Input.vibrate_handheld(ms)
+
+# One-time notes, such as the prologue having been shown.
+static func noted(key:String)->bool:
+	var c:=ConfigFile.new()
+	c.load(PATH)
+	return bool(c.get_value("notes",key,false))
+
+static func note(key:String)->void:
+	ensure()
+	var c:=ConfigFile.new()
+	c.load(PATH)
+	for k in KEYS:c.set_value("settings",k,values[k])
+	c.set_value("notes",key,true)
+	c.save(PATH)
