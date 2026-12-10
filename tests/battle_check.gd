@@ -1,0 +1,375 @@
+extends SceneTree
+
+const Harbor=preload("res://harbor.tscn")
+const Battle=preload("res://game/shoal_battle.gd")
+var failed:=false
+
+func _initialize()->void:
+	call_deferred("run")
+
+func check(ok:bool,reason:String)->void:
+	if not ok:
+		failed=true
+		printerr("CHECK FAILED: ",reason)
+
+func run()->void:
+	if OS.get_environment("HARBOR_TEST_PROFILE")!="isolated":
+		quit(2);return
+	# A 0.6 checkpoint has no world or rig fields.
+	var old_save:=ConfigFile.new()
+	old_save.set_value("battle","site",1);old_save.set_value("battle","wave",2)
+	old_save.set_value("battle","phase","prize");old_save.set_value("battle","score",1470)
+	old_save.set_value("modules","2",2)
+	old_save.save("user://shoal.cfg")
+	var original:=FileAccess.get_file_as_bytes("user://shoal.cfg")
+	var h=Harbor.instantiate()
+	root.add_child(h)
+	await process_frame
+	h.port.targets.get_node("Chart").pressed.emit()
+	h.port.chart.select(2);h.port.chart.go.pressed.emit()
+	h.combat.won_wave();h.leave_battle()
+	await process_frame
+	check(FileAccess.get_file_as_bytes("user://shoal.cfg")==original,"trial leaves legacy checkpoint byte-identical")
+	h.port.targets.get_node("Journal").pressed.emit()
+	var journal=h.port.journal
+	journal.controls.get_node("Entry0").pressed.emit()
+	journal.controls.get_node("Next").pressed.emit()
+	check(journal.chapter==0 and journal.page==1,"read prologue in port")
+	h.pause_game()
+	check(journal.chapter==-1,"back to entries")
+	h.pause_game()
+	check(h.port.journal==null,"close journal")
+	h.port.targets.get_node("Atlas").pressed.emit()
+	var guide=h.port.guide
+	for i in 4:
+		guide.get_node("Contact%d"%i).pressed.emit()
+		check(guide.selected==i and guide.playing,"select specimen")
+		guide.slider.value=.64
+		guide._process(.4)
+		check(not guide.playing and absf(guide.phase-.64)<.005,"scrub and hold demonstration")
+		guide.playback.pressed.emit()
+		guide._process(.4)
+		check(guide.playing and guide.phase>.64,"resume demonstration")
+		guide.practice_button.pressed.emit()
+		guide.get_node("Answer%d"%(1-guide.solution)).pressed.emit()
+		check(guide.practice and guide.answer!=guide.solution and guide.playback.visible,"practice explains missed counter")
+		guide.playback.pressed.emit()
+		guide.get_node("Answer%d"%guide.solution).pressed.emit()
+		check(guide.answer==guide.solution,"practice accepts counter")
+		guide.practice_button.pressed.emit()
+		check(not guide.practice and guide.playing and guide.slider.visible,"return to maneuver")
+	h.pause_game()
+	check(h.port.guide==null and h.port.last_specimen==3,"back from atlas")
+	var initial_sound:bool=h.audible
+	h.port.targets.get_node("Settings").pressed.emit()
+	var sheet=h.port.settings_sheet
+	check(sheet!=null,"port opens settings")
+	sheet.get_node("Toggle_sound").pressed.emit()
+	check(h.audible!=initial_sound,"port sound switch")
+	sheet.get_node("Toggle_sound").pressed.emit()
+	sheet.get_node("Toggle_music").pressed.emit()
+	check(not h.sound.music_enabled,"music switch")
+	sheet.get_node("Toggle_music").pressed.emit()
+	h.pause_game()
+	check(h.port.settings_sheet==null,"back closes settings")
+	h.port.targets.get_node("Dive").pressed.emit()
+	var deck=h.combat
+	check(deck.sim.world==0 and deck.sim.station==1 and deck.sim.wave==2 and deck.sim.phase=="prize" and deck.sim.score==1470 and deck.sim.levels[2]==2,"0.6 save keeps harbor progress")
+	deck.replay()
+	var game=deck.sim
+	check(game.enemies.size()>=10,"first button starts a shoal")
+	var touch:=InputEventScreenTouch.new()
+	touch.index=0;touch.position=deck.global_position+Vector2(220,577);touch.pressed=true
+	root.push_input(touch,true)
+	var move:=InputEventScreenDrag.new()
+	move.index=0;move.position=touch.position+Vector2(88,0);root.push_input(move,true)
+	check(game.target_x>300,"touch steers the ship")
+	touch.pressed=false;root.push_input(touch,true)
+	deck.pause_battle()
+	var age:float=game.time
+	deck._physics_process(.5)
+	check(game.time==age,"pause freezes attack clocks")
+	deck.resume_battle()
+	var frames:=0
+	var waves:=0
+	var choices:=0
+	var encounters:=0
+	var echoes:=0
+	var hits_taken:=0
+	var retries:=0
+	var health:int=game.hull
+	var levelups:=0
+	while frames<60*1800 and game.phase!="ending" and retries<40:
+		if game.phase=="lost":
+			retries+=1;deck.retry();health=game.hull;continue
+		if game.phase=="levelup":
+			var before_levels:Array=game.levels.duplicate()
+			var pick:int=deck.offer[levelups%deck.offer.size()]
+			for control in deck.hud.get_children():
+				if control.tooltip_text==deck.MODULES[pick]:control.pressed.emit();break
+			check(game.levels!=before_levels,"level-up card installs an upgrade")
+			levelups+=1
+			continue
+		if game.phase=="prize":
+			if is_instance_valid(deck.reader):
+				encounters+=1
+				var current:int=deck.reader.chapter
+				deck.reader.controls.get_node("Next").pressed.emit()
+				if current==1:
+					h.leave_battle()
+					await process_frame
+					h.enter_battle()
+					deck=h.combat;game=deck.sim
+					check(deck.reader.chapter==current and deck.reader.page==1,"resume mid-transmission")
+				deck.reader.controls.get_node("Next").pressed.emit()
+				deck.reader.controls.get_node("Next").pressed.emit()
+				check(deck.reader==null and game.phase=="prize","story returns to pending reward")
+			if choices==0:
+				h.pause_game()
+				await process_frame
+				check(h.port.saved_phase=="prize","port shows the pending reward")
+				h.port.targets.get_node("Dive").pressed.emit()
+				deck=h.combat;game=deck.sim
+				check(game.phase=="prize","reward restored on restart")
+			var previous:Array=game.levels.duplicate()
+			var slot:=choices%3
+			var selected:int=deck.offer[slot]
+			check(deck.offer.size()==3 and deck.offer[0]!=deck.offer[1] and deck.offer[1]!=deck.offer[2] and deck.offer[0]!=deck.offer[2],"workshop offers three different modules")
+			for control in deck.hud.get_children():
+				if control.tooltip_text==deck.MODULES[selected]:control.pressed.emit()
+			check(deck.inspected_module==slot and game.levels==previous and game.phase=="prize","module preview is reversible")
+			for control in deck.hud.get_children():
+				if control.text=="Установить модуль":control.pressed.emit()
+			check((game.levels[selected]==1 if game.FUSES.has(selected) else game.levels[selected]==previous[selected]+1) and game.phase=="live","install advances the wave")
+			if game.phase=="prize":break
+			choices+=1
+			continue
+		var before:=Vector2i(game.station,game.wave)
+		game.target_x=240+sin(game.time*.83+retries*1.7)*186
+		if game.warning_left>0 or game.beam_left>0:
+			for lane in game.beam_lanes():
+				if absf(game.target_x-lane)<60:game.target_x=lane+(90 if lane<240 else -90)
+		if game.spread and game.enemies.size()<4:deck.toggle_pattern(false)
+		if game.charge>=100:
+			if game.discharge():echoes+=1
+		deck._physics_process(1.0/60)
+		if game.hull<health:hits_taken+=1
+		health=game.hull
+		if before!=Vector2i(game.station,game.wave) or game.phase in ["prize","ending"]:waves+=1
+		frames+=1
+	check(game.phase=="ending","complete campaign, stopped at %d/%d (%s)"%[game.station,game.wave,game.phase])
+	check(encounters==2 and is_instance_valid(deck.reader) and deck.reader.chapter==3,"story follows capsule, depot and finale")
+	if is_instance_valid(deck.reader):deck.reader.back()
+	check(waves==21 and choices==7,"all waves and upgrade choices")
+	check(levelups>=5 and game.run_level==levelups+game.levelups,"experience brings level-ups in battle")
+	check(echoes>0 and game.score>0,"hits charge resonance")
+	check(deck.stars.size()==7,"every harbor station earns stars")
+	print("Combat: ",waves," waves, ",choices," upgrades, ",levelups," level-ups (",game.equipped().size()," ball types), ",echoes," discharges, ",hits_taken," hull hits, ",retries," retries, ",snappedf(frames/60.0,.1)," simulated seconds, stars ",deck.stars.values())
+	for world in range(1,Battle.Campaign.NAMES.size()):
+		deck.next_sea()
+		var inherited:Array=game.levels.duplicate()
+		check(game.world==world and game.phase=="arrival","course enters new sea")
+		check(game.run_level==0 and game.xp==0,"every sea is a fresh run")
+		h.leave_battle()
+		await process_frame
+		h.port.targets.get_node("Chart").pressed.emit()
+		check(h.port.chart.current==world,"chart follows checkpoint")
+		h.port.chart.toggle_fauna()
+		h.port.chart.step_site(1)
+		check(h.port.chart.inspected_site==1,"browse inhabitants on next station")
+		check(h.port.chart.tabs[world%4].text==Battle.Campaign.SHORT[world],"page follows selected world")
+		var station_pool:=Battle.Fauna.roster(world,1)
+		check(station_pool.has(Battle.Fauna.FIRST+world) and station_pool.size()==4 and station_pool!=Battle.Fauna.roster(world,0),"regional encounters change by station")
+		h.port.chart.toggle_fauna()
+		h.port.chart.select(0)
+		check(h.port.chart.go.text=="Пробный бой","chart offers separate trial")
+		h.port.chart.go.pressed.emit()
+		check(h.combat.trial_world==0,"trial entered from chart")
+		h.combat.won_wave()
+		check(h.combat.sim.phase=="trial_clear","trial has a separate ending")
+		h.leave_battle()
+		await process_frame
+		h.enter_battle()
+		deck=h.combat;game=deck.sim
+		check(game.phase=="arrival" and game.levels==inherited,"arrival and modules survive restart")
+		deck.equip_and_dive((world-1)%2)
+		var new_waves:=0
+		var met_boss:=false
+		var elapsed:=0
+		var sea_retries:=0
+		while game.phase!="ending" and sea_retries<40 and elapsed<60*1200:
+			if game.phase=="lost":
+				sea_retries+=1;deck.retry();continue
+			if game.phase=="prize":
+				deck.choose(deck.offer[new_waves%3])
+				continue
+			if game.phase=="levelup":
+				deck.choose(deck.offer[0])
+				continue
+			var before:=Vector2i(game.station,game.wave)
+			if game.station==Battle.Campaign.last_station(world) and game.wave==2 and game.time==0:
+				for enemy in game.enemies:
+					if enemy.kind==Battle.KEEPER:met_boss=true
+			game.target_x=240+sin(game.time*.83+sea_retries*1.7)*186
+			if game.warning_left>0 or game.beam_left>0:
+				for lane in game.beam_lanes():
+					if absf(game.target_x-lane)<60:game.target_x=lane+(90 if lane<240 else -90)
+			if game.charge>=100:game.discharge()
+			deck._physics_process(1.0/60)
+			if before!=Vector2i(game.station,game.wave) or game.phase in ["prize","ending"]:new_waves+=1
+			elapsed+=1
+		check(new_waves==Battle.Campaign.STATIONS[world].size()*3 and game.phase=="ending","complete sea "+str(world))
+		check(met_boss,"met regional guardian in final wave")
+		check(is_instance_valid(deck.reader) and deck.reader.chapter==3+world,"story at sea ending")
+		if is_instance_valid(deck.reader):deck.reader.back()
+		print("Sea ",world,": ",new_waves," waves, ",sea_retries," retries, level ",game.run_level,", balls ",game.equipped(),", ",snappedf(elapsed/60.0,.1)," simulated seconds")
+	h.leave_battle()
+	await process_frame
+	h.port.targets.get_node("Atlas").pressed.emit()
+	h.port.guide.get_node("Regional").pressed.emit()
+	var chart=h.port.chart
+	check(chart.fauna_open and chart.selected==19,"atlas opens last sea")
+	chart.select(19)
+	chart.step_site(2)
+	chart.go.pressed.emit()
+	check(h.combat.trial_world==19 and h.combat.sim.station==2 and h.combat.sim.wave==2,"try last boss from regional atlas")
+	h.leave_battle()
+	await process_frame
+	h.enter_battle()
+	deck=h.combat;game=deck.sim
+	check(game.phase=="ending" and game.world==19,"final checkpoint survives a boss trial")
+	deck.replay()
+	for i in 5:game.invincible=0;game.player_hit()
+	check(game.phase=="lost","hull failure")
+	deck.retry()
+	check(game.hull==5 and game.phase=="live","retry wave")
+	game.charge=100;game.hostile.append({"p":Vector2.ZERO,"v":Vector2.DOWN})
+	check(game.discharge() and game.hostile.is_empty() and game.charge==0,"resonance clears hostile shots")
+	game.station=6;game.wave=2;game.start_wave()
+	game.boss_timer=.05;game.tick(.06)
+	check(game.warning_left>0,"boss telegraphs a lane")
+	game.invincible=0;game.warning_left=.01;game.tick(.02)
+	check(game.hull==4,"boss lane can hit stationary ship")
+	var idle:=Battle.new()
+	idle.start_wave()
+	for i in 2400:
+		idle.tick(1.0/60)
+		if idle.phase!="live":break
+	check(idle.phase=="lost" or idle.hull<=2,"incoming fire threatens an idle player")
+	var ice:=Battle.new()
+	ice.world=1;ice.start_wave()
+	ice.balls.append({"p":ice.prism_position(),"v":Vector2.UP*430,"life":3.0,"last":-1,"power":1,"bank":0,"relay":false})
+	ice.move_balls(.005);ice.move_balls(.005)
+	check(ice.balls.size()==2 and ice.balls[0].v.x*ice.balls[1].v.x<0,"prism splits each incoming ball just once")
+	var hot:=Battle.new()
+	hot.world=2;hot.station=3;hot.wave=2;hot.start_wave()
+	hot.balls.append({"p":Vector2(hot.vent_position(),390),"v":Vector2.UP*430,"life":3.0,"last":-1,"power":1,"bank":0,"relay":false})
+	hot.move_balls(.06)
+	check(absf(hot.balls[0].v.x)>5,"rift current bends projectiles")
+	hot.boss_lane=170;hot.beam_left=.2;hot.invincible=0;hot.x=hot.second_chimney();hot.enemy_motion(.01)
+	check(hot.hull==4,"second chimney hits after the warning")
+	ice.rig=0;ice.charge=100;ice.discharge()
+	check(ice.charge==18,"capacitor keeps charge after discharge")
+	var synergy:=Battle.new()
+	synergy.levels[synergy.STORM_ICE]=1
+	synergy.start_wave()
+	var a:Dictionary=synergy.enemies[0]
+	var b:Dictionary=synergy.enemies[1]
+	b.p=a.p+Vector2(45,0)
+	var old_hp:float=b.hp
+	var ball:Dictionary={"p":a.p+Vector2(0,12),"v":Vector2.UP*430,"bank":0,"power":1,"last":-1,"kind":synergy.STORM_ICE,"split":false}
+	synergy.impact(ball,a)
+	check(a.slow>0 and b.hp<old_hp and b.slow>0,"storm-ice fusion freezes and chains even without a bank")
+	# Ball types are per ball: a volley cycles through the installed types.
+	var mixed:=Battle.new()
+	mixed.levels[mixed.CRYO]=1;mixed.levels[mixed.VENOM]=1
+	mixed.start_wave();mixed.balls.clear();mixed.volley()
+	var kinds:={}
+	for shot in mixed.balls:kinds[shot.kind]=true
+	check(kinds.has(mixed.CRYO) and kinds.has(mixed.VENOM),"volley mixes installed ball types")
+	# Venom burns over time.
+	var toxin:=Battle.new()
+	toxin.levels[toxin.VENOM]=2
+	toxin.start_wave()
+	var victim:Dictionary=toxin.enemies[0]
+	victim.hp=50;victim.max=50
+	toxin.impact({"p":victim.p+Vector2(0,10),"v":Vector2.UP*430,"bank":0,"power":1,"last":-1,"kind":toxin.VENOM,"split":false},victim)
+	var after_hit:float=victim.hp
+	toxin.enemy_motion(1.0)
+	check(victim.venom>0 and victim.hp<after_hit-1,"venom keeps burning after the hit")
+	# A bubble ball bursts into extra balls once.
+	var foam:=Battle.new()
+	foam.levels[foam.BUBBLE]=2
+	foam.start_wave();foam.balls.clear()
+	var host:Dictionary=foam.enemies[0]
+	host.hp=99
+	var bubble:={"p":host.p+Vector2(0,10),"v":Vector2.UP*430,"bank":0,"power":2,"last":-1,"kind":foam.BUBBLE,"split":false,"life":3.0,"relay":false,"gold":false,"pierce":0}
+	foam.balls.append(bubble)
+	foam.impact(bubble,host)
+	foam.move_balls(.001)
+	check(foam.balls.size()==4 and bubble.split,"bubble ball bursts into smaller balls")
+	# Fusion: two maxed types merge and free a slot; the fusion card comes first.
+	var forge:=Battle.new()
+	forge.levels[forge.ARC]=3;forge.levels[forge.CRYO]=3;forge.levels[forge.HARPOON]=1
+	check(forge.fusable(forge.STORM_ICE) and forge.slots_used()==3,"maxed pair can fuse")
+	forge.install(forge.STORM_ICE)
+	check(forge.levels[forge.ARC]==0 and forge.levels[forge.CRYO]==0 and forge.slots_used()==2 and forge.owned_trait(forge.ARC)==4,"fusion replaces its parts")
+	# Experience: kills fill the bar and queue level-ups.
+	var learner:=Battle.new()
+	learner.start_wave()
+	learner.earn_xp(learner.xp_needed()+.5)
+	check(learner.levelups==1 and learner.run_level==1,"experience triggers a level-up")
+	# A centred catch turns the ball gold and renews it.
+	var catcher:=Battle.new()
+	catcher.start_wave()
+	catcher.balls.clear()
+	catcher.balls.append({"p":Vector2(catcher.x+2,catcher.DECK-3),"v":Vector2(0,430),"life":.2,"last":-1,"power":1,"bank":1,"relay":false,"gold":false,"pierce":0})
+	catcher.move_balls(.02)
+	check(catcher.balls.size()==1 and catcher.balls[0].gold and catcher.balls[0].power>2 and catcher.balls[0].life>4,"perfect catch makes a golden renewed ball")
+	catcher.balls[0].p=Vector2(catcher.x+30,catcher.DECK-3);catcher.balls[0].v=Vector2(0,430);catcher.balls[0].gold=false;catcher.balls[0].power=1
+	catcher.move_balls(.02)
+	check(not catcher.balls[0].gold and catcher.balls[0].v.y<0,"edge catch returns a plain ball")
+	var falling:={"p":Vector2(100,300),"v":Vector2(200,200)}
+	var lx:float=catcher.landing_x(falling)
+	check(lx>=catcher.LEFT and lx<=catcher.RIGHT,"landing mark stays inside the walls")
+	# Harpoon goes through a regular enemy without bouncing.
+	var spear:=Battle.new()
+	spear.levels[spear.HARPOON]=1
+	spear.start_wave()
+	var prey:Dictionary=spear.enemies[0]
+	var shaft:Dictionary={"p":prey.p+Vector2(0,10),"v":Vector2.UP*430,"bank":0,"power":1,"last":-1,"pierce":1,"kind":spear.HARPOON,"split":false}
+	spear.impact(shaft,prey)
+	check(shaft.v.y<0 and shaft.pierce==0,"harpoon pierces and keeps its heading")
+	# Shield absorbs the first blow of a wave.
+	var guard:=Battle.new()
+	guard.levels[guard.SHIELD]=1
+	guard.start_wave();guard.invincible=0
+	guard.player_hit()
+	check(guard.hull==5 and guard.shield_charges==0,"shield absorbs one hit")
+	# Guardian rules.
+	var exposed:=Battle.new()
+	exposed.world=2;exposed.station=3;exposed.wave=2;exposed.start_wave()
+	var plain:={"bank":0,"power":1}
+	var closed:float=exposed.boss_factor(plain)
+	exposed.charge=100;exposed.discharge()
+	check(exposed.boss_factor(plain)>closed*2,"resonance opens the exposed guardian")
+	var escorted:=Battle.new()
+	escorted.world=3;escorted.station=2;escorted.wave=2;escorted.start_wave()
+	check(escorted.escorts_alive() and escorted.boss_factor(plain)<.2,"escort guards the guardian")
+	for e in escorted.enemies:
+		if e.get("escort",false):e.hp=0
+	check(not escorted.escorts_alive() and escorted.boss_factor(plain)>1,"guardian opens after its escort falls")
+	var cycle:=Battle.new()
+	cycle.world=4;cycle.station=2;cycle.wave=2;cycle.start_wave()
+	cycle.time=.5
+	var shielded:=cycle.boss_factor(plain)
+	cycle.time=3.0
+	check(shielded<cycle.boss_factor(plain),"cycling guardian shield")
+	# Overdrive speeds charge but a hit burns it.
+	var hot_core:=Battle.new()
+	hot_core.levels[hot_core.OVERDRIVE]=1
+	hot_core.charge=0;hot_core.gain(10)
+	check(absf(hot_core.charge-12)<.01,"overdrive speeds charging")
+	hot_core.charge=50;hot_core.invincible=0;hot_core.player_hit()
+	check(hot_core.charge==30,"overdrive pays with charge on a hit")
+	quit(1 if failed else 0)
