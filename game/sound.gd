@@ -11,6 +11,9 @@ var theme_key := ""
 
 const MUSIC_RATE := 11025
 const MUSIC_SECONDS := 8.0
+# Godot 4.5 mixes a forward loop up to and including the loop_end frame, so a loop that ends at the
+# last frame reads past the buffer and crashes on Android. Silent frames after the loop keep it inside.
+const LOOP_GUARD := 64
 # Root notes per sea, so every course has its own colour.
 const ROOTS := [110.0, 123.47, 98.0, 130.81, 116.54, 103.83, 138.59, 92.5, 146.83, 87.31]
 const MINOR := [0, 3, 7, 10, 12, 15]
@@ -50,7 +53,8 @@ func make_theme(world: int, boss: bool) -> AudioStreamWAV:
 	var scale: Array = MINOR if world % 3 != 1 else MAJOR
 	var frames := int(MUSIC_SECONDS*MUSIC_RATE)
 	var data := PackedByteArray()
-	data.resize(frames*2)
+	data.resize((frames+LOOP_GUARD)*2)
+	data.fill(0)
 	var chord := [0, 2, 1, 3]
 	var step := 0.5 if not boss else 0.25
 	for i in frames:

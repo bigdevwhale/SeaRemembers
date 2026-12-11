@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.12.1] - 2026-12-11
+
+Fixes
+- The game no longer crashes on Android while music plays. The looping sea themes ended on their last sample, and Godot 4.5 reads one sample past a loop's end, so the mixer could read past the music buffer.
+
 ## [0.12.0] - 2026-12-11
 
 Story
