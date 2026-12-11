@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.13.0] - 2026-12-11
+
+Pacing
+- Level-up cards are chosen after a wave, in a short calm before the next one, never in the middle of a fight. New ranks of the shoal wait until the field thins out, and pearls left on the water are collected when a wave is cleared.
+
+Variety
+- Every station has its own battle backdrop: 46 new paintings across the seas.
+- Waves have goals: rescue a sinking echo capsule by striking it upwards, hold out for 30 seconds against an endless shoal, catch a fleeing pack leader before it escapes, guard a convoy buoy from enemy shots, or fight in dark water where only the balls give light (double score).
+- After every station outside the harbour you choose a course: a normal shoal, dangerous water (a tougher shoal that ends with a relic), a quiet cove (no fight, the hull is mended) or a meeting with a choice and its consequences.
+- Eight relics, up to three per sea, each change how the fight plays: Trident, Glass Helmet, Silent Bell, Tuning Fork, Pearl Mail, Chain Lightning, Deep Pulse and Hunter's Mark.
+
+Story
+- A rescued capsule brings up the echo of its sea: one of 20 voices from the night of the flood, shown on the sea chart.
+
+Replay
+- After the last sea, a new tide restarts the campaign with enemies 30% tougher per tide.
+
+Other
+- Every finished wave is written to a play log on the device; Settings shows a summary.
+
 ## [0.12.1] - 2026-12-11
 
 Fixes

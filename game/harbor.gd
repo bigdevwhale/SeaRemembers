@@ -380,7 +380,7 @@ func pause_game() -> void:
 	if mode=="combat" and is_instance_valid(combat):
 		if is_instance_valid(combat.reader):combat.reader.back()
 		elif combat.sim.phase=="pause":combat.resume_battle()
-		elif combat.sim.phase in ["prize","ending","lost","arrival","trial_clear"]:leave_battle()
+		elif combat.sim.phase in ["prize","ending","lost","arrival","trial_clear","route","relic","event","levelup"]:leave_battle()
 		else:combat.pause_battle()
 		return
 	if mode=="pause":mode=return_to

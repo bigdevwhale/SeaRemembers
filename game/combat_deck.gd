@@ -59,7 +59,24 @@ var inspected_module:=0
 var menu_clock:=0.0
 var reader:Reader
 var seen_scenes:=0
+# A short calm between waves, and whether level-up cards are being shown at the end of a wave.
+const LULL:=2.6
+var lull_left:=0.0
+var cards_after_wave:=false
+# Level-up cards earned in a lost wave are chosen before it is tried again.
+var cards_before_retry:=false
 var story_page:=0
+# What happens after a won wave, in order: levelup, relic, prize, route, advance.
+var steps:Array=[]
+var route_options:Array=[]
+var relic_offer:Array=[]
+var event_id:=-1
+var event_note:=""
+# Seas whose echo has been brought up, and the run's play log for tuning.
+var echoes:Dictionary={}
+var wave_clock:=0.0
+const Relics:=preload("res://art/relics.png")
+const LOG_PATH:="user://playlog.csv"
 var trial_world:=-1
 const MODULE_COLORS:=[GOLD,Color("#fff07a"),Color("#9ad6ff"),Color("#7fe0ff"),Color("#ff9e6b"),Color("#c9f1ff"),Color("#e08cff"),Color("#ffd27a"),Color("#9dff6a"),Color("#ff9ff0"),
 	Color("#b8f4ff"),Color("#ff7a52"),Color("#c4ff5e"),Color("#fff5b0"),Color("#7affd9"),Color("#ffb347"),
@@ -135,11 +152,33 @@ func load_run()->void:
 	sim.station_catches=int(c.get_value("battle","station_catches",0))
 	stars=read_stars(c)
 	records=read_records(c)
+	echoes=read_echoes(c)
 	sea_start_score=int(c.get_value("battle","sea_start",0))
+	sim.node=clampi(int(c.get_value("route","node",0)),0,3)
+	sim.tide=maxi(0,int(c.get_value("route","tide",0)))
+	sim.relics=Array(c.get_value("route","relics",[])).filter(func(v):return int(v)>=0 and int(v)<sim.RELIC_COUNT).map(func(v):return int(v))
+	steps=Array(c.get_value("route","steps",[]))
+	route_options=Array(c.get_value("route","options",[]))
+	relic_offer=Array(c.get_value("route","relic_offer",[]))
+	event_id=int(c.get_value("route","event",-1))
+	apply_base()
 	var saved:String=c.get_value("battle","phase","live")
-	if saved=="levelup":
-		begin_wave()
-	elif saved in ["prize","ending","arrival"]:
+	if saved=="levelup" and sim.levelups>0:
+		# The wave was won; its level-up cards are still waiting.
+		cards_after_wave=true
+		sim.phase="levelup";roll_offer()
+		if steps.is_empty():
+			if sim.wave==2 or (sim.station==0 and sim.wave==0):steps.append("prize")
+			if routes_open():steps.append("route")
+			steps.append("advance")
+	elif saved=="prize":
+		sim.phase=saved
+		# Older saves have no steps: the route follows a station's reward.
+		if steps.is_empty():steps=default_steps_after_prize()
+	elif saved=="route" and not route_options.is_empty():sim.phase=saved
+	elif saved=="relic" and not relic_offer.is_empty():sim.phase=saved
+	elif saved=="event" and event_id>=0:sim.phase=saved
+	elif saved in ["ending","arrival"]:
 		sim.phase=saved
 	else:begin_wave()
 
@@ -163,6 +202,10 @@ func save_run()->void:
 	c.set_value("battle","sea_start",sea_start_score)
 	c.set_value("story","seen",seen_scenes)
 	c.set_value("story","page",story_page)
+	c.set_value("route","node",sim.node);c.set_value("route","tide",sim.tide);c.set_value("route","relics",sim.relics)
+	c.set_value("route","steps",steps);c.set_value("route","options",route_options)
+	c.set_value("route","relic_offer",relic_offer);c.set_value("route","event",event_id)
+	for key in echoes:c.set_value("echoes",key,true)
 	if c.save(SAVE+".tmp")!=OK:return
 	if FileAccess.file_exists(SAVE):
 		if FileAccess.file_exists(SAVE+".bak"):DirAccess.remove_absolute(SAVE+".bak")
@@ -174,6 +217,12 @@ static func read_records(c:ConfigFile)->Dictionary:
 	var found:={}
 	if c.has_section("records"):
 		for key in c.get_section_keys("records"):found[key]=maxi(0,int(c.get_value("records",key,0)))
+	return found
+
+static func read_echoes(c:ConfigFile)->Dictionary:
+	var found:={}
+	if c.has_section("echoes"):
+		for key in c.get_section_keys("echoes"):found[key]=true
 	return found
 
 static func read_stars(c:ConfigFile)->Dictionary:
@@ -200,6 +249,7 @@ func begin_wave()->void:
 	checkpoint_perfect=sim.station_perfect if sim.wave>0 else 0
 	checkpoint_catches=sim.station_catches if sim.wave>0 else 0
 	sim.start_wave()
+	wave_clock=0
 	wave_hull=sim.hull
 	checkpoint_score=sim.score;checkpoint_charge=sim.charge
 	pointer=-99
@@ -241,6 +291,7 @@ func queue_radio()->void:
 		hint(Campaign.NIKA_LINES[(sim.world*3+sim.station)%Campaign.NIKA_LINES.size()])
 	# The story goes on over the radio at the start of every station.
 	if sim.wave==0:say("НИКА",Campaign.chatter(sim.world,sim.station))
+	if sim.goal!=sim.Goal.NORMAL:say("НИКА",GOAL_TIPS[sim.goal])
 
 # Cards: a fusion comes first when two ball types are maxed; new ball types need a free slot.
 func roll_offer()->void:
@@ -302,23 +353,150 @@ func following_wave()->void:
 	if sim.wave==2:sim.hull=mini(sim.max_hull,sim.hull+2)
 	if sim.wave==2:sim.station+=1;sim.wave=0
 	else:sim.wave+=1
-	begin_wave();rebuild()
+	sim.phase="lull";lull_left=LULL;pointer=-99
+	save_run();rebuild()
+
+# Routes run between the stations of every sea after the harbor.
+func routes_open()->bool:
+	return trial_world<0 and sim.world>0 and sim.wave==2 and sim.station<Campaign.last_station(sim.world)
+
+func default_steps_after_prize()->Array:
+	return ["route","advance"] if routes_open() else ["advance"]
+
+func next_step()->void:
+	pointer=-99
+	while not steps.is_empty():
+		var step:String=steps.pop_front()
+		match step:
+			"levelup":
+				if sim.levelups>0:
+					cards_after_wave=true
+					sim.phase="levelup";roll_offer();sound_bank.play_note("bell");save_run();rebuild();return
+			"relic":
+				roll_relics()
+				if not relic_offer.is_empty():
+					sim.phase="relic";sound_bank.play_note("bell");save_run();rebuild();return
+			"prize":
+				sim.phase="prize";roll_offer();inspected_module=0;save_run();rebuild();return
+			"route":
+				roll_route()
+				sim.phase="route";sound_bank.play_note("ping");save_run();rebuild();return
+			"advance":
+				following_wave();return
+	following_wave()
+
+func roll_route()->void:
+	var middle:int=sim.Course.DANGER if (sim.world+sim.station)%2==0 else sim.Course.EVENT
+	route_options=[sim.Course.NORMAL,middle,sim.Course.CALM]
+
+# The chosen course decides how the next station is sailed.
+func pick_route(index:int)->void:
+	if sim.phase!="route" or index<0 or index>=route_options.size():return
+	sim.node=int(route_options[index])
+	sound_bank.play_note("glass")
+	var next:=sim.station+1
+	match sim.node:
+		sim.Course.CALM:
+			# Quiet water: the station is passed without a fight while the crew mends the hull.
+			sim.hull=mini(sim.max_hull,sim.hull+3);sim.charge=100
+			sim.station=next;sim.node=sim.Course.NORMAL
+			if next==Campaign.last_station(sim.world):
+				sim.wave=1;steps=["advance"]
+			else:
+				sim.wave=2;steps=["route","advance"]
+			event_note="Тихая заводь. Экипаж залатал корпус, резонанс заряжен."
+			say("НИКА",event_note)
+			next_step()
+		sim.Course.EVENT:
+			event_id=(sim.world*3+sim.station)%Campaign.EVENTS.size()
+			sim.phase="event";save_run();rebuild()
+		_:next_step()
+
+func resolve_event(choice:int)->void:
+	if sim.phase!="event" or event_id<0:return
+	var options:Array=Campaign.EVENTS[event_id].options
+	if choice<0 or choice>=options.size() or not event_allowed(choice):return
+	var effect:String=options[choice][1]
+	match effect:
+		"pearls_for_hull":bank-=10;sim.max_hull+=1;sim.hull=mini(sim.max_hull,sim.hull+2)
+		"hull_for_relic":sim.hull=maxi(1,sim.hull-1);steps.push_front("relic")
+		"pearls":bank+=12
+		"upgrade":
+			var owned:=sim.equipped().filter(func(k):return k in sim.BALL_TYPES and sim.levels[k]<CAPS[k])
+			if owned.is_empty():sim.charge=100
+			else:sim.levels[owned[0]]+=1
+		"echo":
+			echoes[str(sim.world)]=true
+		"charge":sim.charge=100
+		"danger_relic":sim.node=sim.Course.DANGER
+	sim.node=sim.Course.DANGER if effect=="danger_relic" else sim.Course.NORMAL
+	event_note=options[choice][2]
+	if event_note!="":say("НИКА",event_note)
+	event_id=-1
+	sound_bank.play_note("bell")
+	next_step()
+
+func event_allowed(choice:int)->bool:
+	var effect:String=Campaign.EVENTS[event_id].options[choice][1]
+	if effect=="pearls_for_hull":return bank>=10
+	if effect=="hull_for_relic":return sim.hull>1 and sim.relics.size()<sim.RELIC_MAX
+	return true
+
+func roll_relics()->void:
+	relic_offer=[]
+	if sim.relics.size()>=sim.RELIC_MAX:return
+	var pool:=[]
+	for r in sim.RELIC_COUNT:
+		if not r in sim.relics:pool.append(r)
+	var rng:=RandomNumberGenerator.new()
+	rng.seed=hash([sim.world,sim.station,sim.wave,sim.relics,sim.tide])
+	for i in range(pool.size()-1,0,-1):
+		var j:=rng.randi_range(0,i)
+		var swap=pool[i];pool[i]=pool[j];pool[j]=swap
+	relic_offer=pool.slice(0,3)
+
+func take_relic(r:int)->void:
+	if sim.phase!="relic" or not r in relic_offer:return
+	sim.relics.append(r)
+	relic_offer=[]
+	apply_base()
+	sound_bank.play_note("bell")
+	next_step()
 
 func won_wave()->void:
 	pointer=-99
 	bank+=sim.collected
+	log_wave("won")
 	if trial_world>=0:
 		sim.phase="trial_clear";rebuild();return
+	if sim.echo_saved:
+		echoes[str(sim.world)]=true;sim.echo_saved=false
 	if sim.wave==2:
 		var key:="%d_%d"%[sim.world,sim.station]
 		stars[key]=maxi(int(stars.get(key,0)),station_stars())
+	var last:=sim.station==Campaign.last_station(sim.world) and sim.wave==2
+	if last:
+		sim.levelups=0
+		route_after_wave();return
+	# Level-ups earned in the wave are chosen now, in the calm, not in the middle of a fight.
+	steps=[]
+	if sim.levelups>0:steps.append("levelup")
+	# A caught quarry, or the end of dangerous water, earns a relic.
+	var danger_done:=sim.node==sim.Course.DANGER and (sim.wave==2 or (sim.wave==1 and sim.station==Campaign.last_station(sim.world)))
+	if sim.relic_due or danger_done:steps.append("relic")
+	if danger_done:bank+=5
+	if sim.wave==2 or (sim.station==0 and sim.wave==0):steps.append("prize")
+	if routes_open():steps.append("route")
+	steps.append("advance")
+	if sim.wave==2 or danger_done:sim.node=sim.Course.NORMAL
+	next_step()
+
+func route_after_wave()->void:
 	if sim.station==Campaign.last_station(sim.world) and sim.wave==2:
 		var key:=str(sim.world)
 		records[key]=maxi(int(records.get(key,0)),sim.score-sea_start_score)
 		sim.phase="ending";save_run();rebuild()
-	elif sim.wave==2 or (sim.station==0 and sim.wave==0):
-		sim.phase="prize";roll_offer();inspected_module=0;save_run();rebuild()
-	else:following_wave()
+	else:next_step()
 
 # Installs one level of a module by its index in MODULES (or performs a fusion).
 func choose(module:int)->void:
@@ -329,14 +507,20 @@ func choose(module:int)->void:
 		sim.levelups-=1
 		if sim.levelups>0:
 			roll_offer();rebuild()
+		elif cards_after_wave:
+			cards_after_wave=false
+			next_step()
+		elif cards_before_retry:
+			cards_before_retry=false
+			begin_wave();rebuild()
 		else:
 			sim.phase="live";pointer=-99;rebuild()
 		return
-	following_wave()
+	next_step()
 
 # The base loadout every sea starts from, set by the port buildings.
 func apply_base()->void:
-	sim.max_hull=sim.MAX_HULL+Base.bonus(base_levels,Base.INFIRMARY)
+	sim.max_hull=maxi(2,sim.MAX_HULL+Base.bonus(base_levels,Base.INFIRMARY)-(2 if sim.has_relic(sim.GLASS) else 0))
 	sim.xp_rate=1.0+.2*Base.bonus(base_levels,Base.GARDEN)
 	sim.echo_bonus=archive_echo+15.0*Base.bonus(base_levels,Base.SONAR)
 	sim.hull=mini(sim.hull,sim.max_hull)
@@ -344,6 +528,7 @@ func apply_base()->void:
 func fresh_loadout()->void:
 	sim.levels=[];sim.levels.resize(sim.MODULE_COUNT);sim.levels.fill(0)
 	sim.xp=0;sim.run_level=0;sim.levelups=0
+	sim.relics=[];sim.node=sim.Course.NORMAL;steps=[]
 	var forge:=Base.bonus(base_levels,Base.FORGE)
 	if forge>=1:sim.levels[sim.ARC]=1
 	if forge>=2:sim.levels[sim.MULTI]=1
@@ -369,6 +554,10 @@ func retry()->void:
 	sim.hull=retry_hull();sim.score=checkpoint_score;sim.charge=100.0 if attempts>=1 else checkpoint_charge
 	attempts+=1
 	sim.station_hits=checkpoint_hits;sim.station_perfect=checkpoint_perfect;sim.station_catches=checkpoint_catches
+	if sim.levelups>0 and trial_world<0:
+		cards_before_retry=true
+		sim.phase="levelup";roll_offer();sound_bank.play_note("bell");rebuild()
+		return
 	begin_wave();rebuild()
 
 func retry_hull()->int:
@@ -376,6 +565,8 @@ func retry_hull()->int:
 
 func replay()->void:
 	attempts=0
+	# A finished campaign raises the tide for the next dive.
+	if sim.world>=Campaign.NAMES.size()-1 and sim.phase=="ending":sim.tide+=1
 	sim.world=0;sim.rig=-1
 	seen_scenes=0;story_page=0
 	sim.station=0;sim.wave=0;fresh_loadout();sim.score=0;sim.hull=sim.max_hull;sim.charge=35;sea_start_score=0
@@ -418,6 +609,8 @@ func toggle_pattern(fan:bool)->void:
 
 func _physics_process(dt:float)->void:
 	shake=maxf(0,shake-dt*30)
+	if sim.phase=="lull":
+		calm(dt);return
 	if sim.phase!="live":return
 	hitstop_cool=maxf(0,hitstop_cool-dt)
 	if hitstop>0:
@@ -430,12 +623,34 @@ func _physics_process(dt:float)->void:
 	if Input.is_key_pressed(KEY_RIGHT):sim.target_x+=dt*290
 	sim.target_x=clampf(sim.target_x,39,441)
 	sim.tick(dt)
+	wave_clock+=dt
 	if sim.phase=="clear":
 		# Experience left over at the end of a wave is spent at the next level-up.
 		won_wave()
-	elif sim.phase=="lost":pointer=-99;rebuild()
-	elif sim.levelups>0 and trial_world<0:
+	elif sim.phase=="lost":log_wave("lost");pointer=-99;rebuild()
+	elif sim.levelups>0 and trial_world<0 and boss_wave() and sim.stagger>0:
+		# A guardian stunned between its phases is the one pause in its fight: cards earned so far come now.
 		sim.phase="levelup";pointer=-99;roll_offer();sound_bank.play_note("bell");rebuild()
+	queue_redraw()
+
+# Between waves the sea is empty for a moment: the ship can still be steered, and the next shoal follows.
+func calm(dt:float)->void:
+	lull_left-=dt
+	radio_age+=dt
+	if not radio.is_empty() and radio_age>RADIO_TIME:
+		radio.pop_front();radio_age=0
+	if Input.is_key_pressed(KEY_LEFT):sim.target_x-=dt*290
+	if Input.is_key_pressed(KEY_RIGHT):sim.target_x+=dt*290
+	sim.target_x=clampf(sim.target_x,39,441)
+	sim.x=move_toward(sim.x,sim.target_x,dt*520)
+	for i in range(sim.sparks.size()-1,-1,-1):
+		sim.sparks[i].life-=dt;sim.sparks[i].p+=sim.sparks[i].v*dt
+		if sim.sparks[i].life<=0:sim.sparks.remove_at(i)
+	for i in range(sim.popups.size()-1,-1,-1):
+		sim.popups[i].p.y-=dt*37;sim.popups[i].life-=dt
+		if sim.popups[i].life<=0:sim.popups.remove_at(i)
+	if lull_left<=0:
+		begin_wave();rebuild()
 	queue_redraw()
 
 func steer(pos:Vector2,id:int,down:bool)->void:
@@ -448,7 +663,8 @@ func slide(pos:Vector2,id:int)->void:
 	if pointer==id:sim.target_x=clampf(anchor_x+(pos.x-finger_x)*1.32,39,441)
 
 func _input(e:InputEvent)->void:
-	if sim.phase!="live":return
+	if not sim.phase in ["live","lull"]:return
+	if e is InputEventKey and sim.phase=="lull":return
 	if e is InputEventKey and e.pressed and not e.echo:
 		match e.keycode:
 			KEY_SPACE:sim.discharge()
@@ -507,6 +723,14 @@ func rebuild()->void:
 			touch_zone(mirror(Rect2(306,PANEL_TOP+20,151,PANEL_BOTTOM-PANEL_TOP-20)),"Резонанс",sim.discharge)
 		"levelup":
 			for i in offer.size():touch_zone(levelup_card(i),MODULES[offer[i]],choose.bind(offer[i]))
+		"route":
+			for i in route_options.size():touch_zone(levelup_card(i),NODE_NAMES[route_options[i]],pick_route.bind(i))
+		"relic":
+			for i in relic_offer.size():touch_zone(levelup_card(i),RELIC_NAMES[relic_offer[i]],take_relic.bind(relic_offer[i]))
+		"event":
+			var options:Array=Campaign.EVENTS[event_id].options
+			for i in options.size():
+				if event_allowed(i):touch_zone(event_card(i),options[i][0],resolve_event.bind(i))
 		"prize":
 			touch_zone(Rect2(337,99,106,46),"В порт",return_to_port.emit)
 			for i in 3:touch_zone(Rect2(38+i*137,454,129,91),MODULES[offer[i]],inspect_module.bind(i))
@@ -521,7 +745,7 @@ func rebuild()->void:
 		"ending":
 			if sim.world<Campaign.NAMES.size()-1:
 				action_button("Курс на "+Campaign.NAMES[sim.world+1],570,next_sea)
-			else:action_button("Новое погружение",570,replay)
+			else:action_button("Новый прилив  ·  враги крепче",570,replay)
 			action_button("В порт",637,func():return_to_port.emit(),false)
 	queue_redraw()
 
@@ -554,11 +778,13 @@ func _draw()->void:
 	var jolt:=Vector2(sin(menu_clock*91.0+sim.time*77.0),cos(sim.time*63.0+menu_clock*57.0))*shake
 	draw_set_transform(jolt)
 	# The sea painting sits behind the playfield on its own smooth layer.
-	backdrop.visible=sim.world>0
-	if sim.world>0:
+	# Every station has its own painting, so the sea changes as the dive goes on.
+	var scenery:=Chart.station_art(sim.world,sim.station)
+	backdrop.visible=sim.world>0 or scenery!=Chart.art(0)
+	if backdrop.visible:
 		backdrop.position=-global_position-Vector2(12,12)+jolt
 		backdrop.size=get_viewport_rect().size+Vector2(24,24)
-		backdrop.show_art(Chart.art(sim.world),Chart.region(sim.world))
+		backdrop.show_art(scenery)
 	if sim.phase=="arrival":
 		draw_set_transform(Vector2.ZERO)
 		draw_arrival()
@@ -606,6 +832,7 @@ func _draw()->void:
 				for i in sim.fan_count():draw_dashed_line(e.p,e.p+aim.rotated(sim.fan_angle(i))*480,Color("#b9e8ff80"),1.4,8,true)
 		else:
 			for lane in sim.beam_lanes():draw_beam(lane)
+	draw_goal_objects()
 	draw_landing_marks()
 	for p in sim.balls:draw_ball(p)
 	var blink:=fmod(sim.time,.24)<.12
@@ -632,15 +859,36 @@ func _draw()->void:
 	draw_ship()
 	if sim.sonar>0:ring(Vector2(sim.x,sim.DECK),maxf(2,(1-sim.sonar)*640),Color(MINT,sim.sonar),4)
 	if sim.flash>0:draw_rect(Rect2(0,95,480,PANEL_TOP-90),Color(.98,.22,.21,sim.flash*.33))
+	if sim.goal==sim.Goal.DARK and sim.phase in ["live","lull"]:draw_darkness()
 	draw_set_transform(Vector2.ZERO)
 	draw_top()
+	draw_goal_chip()
 	draw_deck()
 	if sim.phase=="live" and sim.time<1.3:
 		var alpha:=clampf((1.3-sim.time)*1.5,0,1)
 		draw_rect(Rect2(0,566,480,46),Color(INK,.55*alpha))
 		text_at("ВОЛНА  %02d"%(sim.wave+1),Vector2(0,600),28,Color(WHITE,alpha),HORIZONTAL_ALIGNMENT_CENTER,480,true)
+	if sim.phase=="lull":draw_lull()
 	if sim.phase in ["prize","pause","lost","ending","trial_clear"]:draw_overlay()
 	if sim.phase=="levelup":draw_levelup()
+	if sim.phase=="route":draw_route()
+	if sim.phase=="relic":draw_relics()
+	if sim.phase=="event":draw_event()
+
+# The calm between waves names what comes next and fills a bar until the shoal arrives.
+func draw_lull()->void:
+	var t:=clampf(1.0-lull_left/LULL,0,1)
+	var alpha:=clampf(minf(t*6,lull_left*4),0,1)
+	draw_rect(Rect2(0,236,480,116),Color(INK,.62*alpha))
+	var head:String=("СТАНЦИЯ  "+Campaign.STATIONS[sim.world][sim.station].to_upper()) if sim.wave==0 else "ВОЛНА ПРОЙДЕНА"
+	text_at(head,Vector2(0,278),24,Color(GOLD,alpha),HORIZONTAL_ALIGNMENT_CENTER,480,true)
+	var next:="Впереди страж" if sim.station==Campaign.last_station(sim.world) and sim.wave==2 else "Следующая стая  ·  волна %d из 3"%(sim.wave+1)
+	var coming:=upcoming_goal()
+	if coming!=sim.Goal.NORMAL:next=GOAL_NAMES[coming]+"  ·  волна %d из 3"%(sim.wave+1)
+	if sim.node==sim.Course.DANGER:next="Опасные воды  ·  "+next
+	text_at(next,Vector2(0,310),19,Color(WHITE,alpha),HORIZONTAL_ALIGNMENT_CENTER,480)
+	draw_rect(Rect2(140,328,200,4),Color(MINT,.22*alpha))
+	draw_rect(Rect2(140,328,200*t,4),Color(MINT,alpha))
 
 func ball_sprite(kind:int,gold:bool)->Texture2D:
 	if kind<0:return Kit.ball(Kit.PLAIN,gold,MINT)
@@ -782,6 +1030,7 @@ func draw_top()->void:
 	if quiet>0:
 		var course: String=Campaign.SHORT[sim.world].to_upper()
 		if trial_world>=0:course+="   ·   ПРОБА"
+		elif sim.tide>0:course+="   ·   ПРИЛИВ %d"%sim.tide
 		text_at("%s   /   %02d"%[course,sim.station+1],Vector2(26,33),15,Color(GOLD,quiet),HORIZONTAL_ALIGNMENT_LEFT,300,true)
 		text_at(Campaign.STATIONS[sim.world][sim.station],Vector2(26,63),23,Color(WHITE,quiet),HORIZONTAL_ALIGNMENT_LEFT,305,true)
 		text_at("ВОЛНА",Vector2(333,33),15,Color(MUTED,quiet),HORIZONTAL_ALIGNMENT_LEFT,74,true)
@@ -1053,7 +1302,7 @@ func card_tag(m:int)->String:
 
 func draw_levelup()->void:
 	draw_rect(Rect2(-global_position,get_viewport_rect().size),Color("#04101cd8"))
-	text_at("УРОВЕНЬ %d"%sim.run_level,Vector2(0,196),38,GOLD,HORIZONTAL_ALIGNMENT_CENTER,480,true)
+	text_at("УРОВЕНЬ %d"%(sim.run_level-sim.levelups+2),Vector2(0,196),38,GOLD,HORIZONTAL_ALIGNMENT_CENTER,480,true)
 	text_at("Выберите улучшение  ·  слотов шаров %d / %d"%[sim.slots_used(),sim.BALL_SLOTS],Vector2(0,232),15,MUTED,HORIZONTAL_ALIGNMENT_CENTER,480)
 	for i in offer.size():
 		var m:int=offer[i]
@@ -1106,3 +1355,174 @@ func ball_icon(at:Vector2,module:int,radius:float)->void:
 	var times:=maxi(1,roundi(radius/5.0))
 	var side:=Vector2.ONE*Kit.SIZE*times
 	draw_texture_rect(ball_sprite(module,false),Rect2(Kit.corner(at,times),side),false)
+
+
+# ---- Goals, routes, relics and events -------------------------------------------------------
+
+const GOAL_NAMES:=["","Спасение","Выстоять","Охота","Конвой","Тёмная вода"]
+const GOAL_TIPS:=["",
+	"В воде тонет капсула с эхом. Толкайте её шарами вверх, пока не всплывёт.",
+	"Стая идёт без конца. Продержитесь тридцать секунд.",
+	"Вожак уходит. Догоните его, пока он не скрылся, и он оставит реликвию.",
+	"Стая бьёт по бую. Сберегите его до конца волны — он починит корпус.",
+	"Здесь темно. Видно только то, что освещает сонар. Очки вдвое."]
+const NODE_NAMES:=["Стая","Опасные воды","Тихая заводь","Встреча"]
+const NODE_INFO:=["Обычная стоянка: три волны и мастерская.",
+	"Враги крепче и их больше. В конце — реликвия и 5 жемчуга.",
+	"Стоянка без боя: корпус +3, резонанс 100%. Без мастерской и звёзд.",
+	"Кто-то ждёт в воде. Выбор с последствиями, потом обычная стоянка."]
+const NODE_COLORS:=[MINT,Color("#ff8a6b"),Color("#9ad6ff"),GOLD]
+const RELIC_NAMES:=["Трезубец","Стеклянный шлем","Немой колокол","Камертон","Жемчужная кольчуга","Цепная молния","Глубинный пульс","Метка охотника"]
+const RELIC_INFO:=["Точный приём делит шар на три.",
+	"Все шары бьют на 1,5 сильнее.",
+	"Сонар стреляет реже, зато закалка от приёма вдвое сильнее.",
+	"Каждый упущенный шар заряжает резонанс на 4%.",
+	"Жемчуг падает чаще, корпус чинится каждые 3 жемчужины.",
+	"Добитый враг бьёт молнией ближайшего.",
+	"Резонанс выпускает веер из восьми шаров.",
+	"По вожакам и стражам +35% урона."]
+const RELIC_COST:=["","Корпус меньше на 2 деления.","","","","","","По обычной стае −10% урона."]
+
+func upcoming_goal()->int:
+	var keep_w:=sim.wave
+	var g:int=sim.goal_for()
+	sim.wave=keep_w
+	return g
+
+func event_card(i:int)->Rect2:
+	return Rect2(36,420+i*112,408,98)
+
+func node_glyph(at:Vector2,n:int,color:Color)->void:
+	glow(at,40,color)
+	match n:
+		0:
+			for i in 3:draw_texture(Kit.ball(Kit.PLAIN,false,MINT),Kit.corner(at+Vector2((i-1)*18,(i%2)*10-5)))
+		1:
+			draw_colored_polygon(PackedVector2Array([at+Vector2(0,-26),at+Vector2(24,18),at+Vector2(-24,18)]),Color(color,.85))
+			draw_rect(Rect2(at+Vector2(-3,-10),Vector2(6,16)),INK);draw_rect(Rect2(at+Vector2(-3,10),Vector2(6,5)),INK)
+		2:
+			for i in 3:draw_arc(at+Vector2(0,8),10+i*9,PI*1.15,PI*1.85,12,Color(color,1-.25*i),3,false)
+			draw_rect(Rect2(at+Vector2(-14,10),Vector2(28,4)),color)
+		3:
+			draw_circle(at,16,Color(color,.9),true);draw_circle(at,9,INK,true)
+			draw_rect(Rect2(at+Vector2(-2,-24),Vector2(4,10)),color)
+
+func draw_choice_card(r:Rect2,accent:Color,tag:String,title:String,info:String,cost:String,i:int)->void:
+	panel(r,Color("#13283a"),accent,8)
+	text_at(tag,r.position+Vector2(112,30),12,accent,HORIZONTAL_ALIGNMENT_LEFT,280,true)
+	text_at(title,r.position+Vector2(112,58),21,WHITE,HORIZONTAL_ALIGNMENT_LEFT,284,true)
+	draw_multiline_string(regular,r.position+Vector2(112,82),info,HORIZONTAL_ALIGNMENT_LEFT,284,15,2,MUTED)
+	if cost!="":text_at(cost,r.position+Vector2(112,r.size.y-10),13,Color("#ff8a6b"),HORIZONTAL_ALIGNMENT_LEFT,284,true)
+
+func draw_route()->void:
+	draw_rect(Rect2(-global_position,get_viewport_rect().size),Color("#04101cd8"))
+	text_at("КУРС",Vector2(0,196),38,GOLD,HORIZONTAL_ALIGNMENT_CENTER,480,true)
+	var next:=mini(sim.station+1,Campaign.last_station(sim.world))
+	text_at("Как идти к стоянке «%s»"%Campaign.STATIONS[sim.world][next],Vector2(0,232),15,MUTED,HORIZONTAL_ALIGNMENT_CENTER,480)
+	for i in route_options.size():
+		var n:int=route_options[i]
+		var r:=levelup_card(i)
+		var info:String=NODE_INFO[n]
+		if n==sim.Course.CALM and next==Campaign.last_station(sim.world):info="Без двух волн: корпус +3, резонанс 100%, сразу к стражу."
+		if n==sim.Course.DANGER and next==Campaign.last_station(sim.world):info="Две трудные волны перед стражем. За них — реликвия и 5 жемчуга."
+		draw_choice_card(r,NODE_COLORS[n],"ПУТЬ",NODE_NAMES[n],info,"",i)
+		node_glyph(r.position+Vector2(58,60+sin(menu_clock*2+i)*2),n,NODE_COLORS[n])
+
+func relic_icon(at:Vector2,r:int,dim:float)->void:
+	var cell:=Vector2(Relics.get_size())/Vector2(4,2)
+	draw_texture_rect_region(Relics,Rect2(at-Vector2(dim,dim)*.5,Vector2(dim,dim)),Rect2(Vector2(r%4,r/4)*cell,cell))
+
+func draw_relics()->void:
+	draw_rect(Rect2(-global_position,get_viewport_rect().size),Color("#04101cd8"))
+	text_at("РЕЛИКВИЯ",Vector2(0,196),38,GOLD,HORIZONTAL_ALIGNMENT_CENTER,480,true)
+	text_at("Меняет бой до конца моря  ·  реликвий %d / %d"%[sim.relics.size(),sim.RELIC_MAX],Vector2(0,232),15,MUTED,HORIZONTAL_ALIGNMENT_CENTER,480)
+	for i in relic_offer.size():
+		var r:int=relic_offer[i]
+		var card:=levelup_card(i)
+		draw_choice_card(card,GOLD,"РЕДКАЯ НАХОДКА",RELIC_NAMES[r],RELIC_INFO[r],RELIC_COST[r],i)
+		var at:=card.position+Vector2(58,60+sin(menu_clock*2+i)*2)
+		glow(at,42,GOLD)
+		relic_icon(at,r,80)
+
+func draw_event()->void:
+	draw_rect(Rect2(-global_position,get_viewport_rect().size),Color("#04101ce6"))
+	var e:Dictionary=Campaign.EVENTS[event_id]
+	text_at("ВСТРЕЧА",Vector2(0,170),15,GOLD,HORIZONTAL_ALIGNMENT_CENTER,480,true)
+	text_at(e.title,Vector2(0,212),32,WHITE,HORIZONTAL_ALIGNMENT_CENTER,480,true)
+	draw_multiline_string(regular,Vector2(44,256),e.text,HORIZONTAL_ALIGNMENT_LEFT,392,18,-1,MUTED)
+	for i in e.options.size():
+		var r:=event_card(i)
+		var ok:=event_allowed(i)
+		panel(r,Color("#13283a") if ok else Color("#0d1a26"),GOLD if ok else Color("#3a4656"),8)
+		text_at(e.options[i][0],r.position+Vector2(22,38),20,WHITE if ok else MUTED,HORIZONTAL_ALIGNMENT_LEFT,364,true)
+		var why:String=e.options[i][3]
+		if not ok:why="Не хватает: "+("10 жемчуга" if e.options[i][1]=="pearls_for_hull" else "корпуса или места для реликвии")
+		draw_multiline_string(regular,r.position+Vector2(22,64),why,HORIZONTAL_ALIGNMENT_LEFT,364,15,2,MUTED)
+
+func draw_goal_objects()->void:
+	if not sim.capsule.is_empty() and sim.capsule.state=="sinking":
+		var c:Vector2=Vector2(sim.capsule.p).round()
+		glow(c,36,Color("#ffe7a3"))
+		draw_texture_rect_region(Water.Objects,Rect2(c-Vector2(27,24),Vector2(54,48)),Water.POD_ART)
+		for i in sim.RESCUE_HITS:
+			draw_rect(Rect2(c+Vector2(-27+i*8,30),Vector2(6,4)),GOLD if i<sim.capsule.hits else Color("#33475a"))
+	if sim.buoy.get("hp",0)>0:
+		var b:=Vector2(sim.buoy.x,sim.BUOY_Y).round()
+		glow(b,28,MINT)
+		draw_rect(Rect2(b-Vector2(12,10),Vector2(24,20)),Color("#c8743e"))
+		draw_rect(Rect2(b-Vector2(12,2),Vector2(24,5)),WHITE)
+		draw_rect(Rect2(b-Vector2(3,22),Vector2(6,12)),BRASS)
+		draw_rect(Rect2(b-Vector2(4,28),Vector2(8,6)),GOLD if fmod(sim.time,1.0)<.5 else Color("#7a5a2a"))
+		for i in 3:draw_rect(Rect2(b+Vector2(-13+i*10,14),Vector2(7,4)),MINT if i<sim.buoy.hp else Color("#33475a"))
+	for e in sim.enemies:
+		if e.get("quarry",false) and e.hp>0:
+			var p:Vector2=Vector2(e.p).round()
+			var spin:=sim.time*2.0
+			for i in 4:draw_arc(p,float(e.r)+14,spin+i*PI*.5,spin+i*PI*.5+.6,6,Color("#ff8a6b"),2,false)
+
+func draw_darkness()->void:
+	# Dark water: only the sonar's light shows the sea.
+	var lights:=[Vector2(sim.x,sim.DECK)]
+	for b in sim.balls:
+		if lights.size()>=20:break
+		lights.append(Vector2(b.p))
+	var cell:=16.0
+	for gy in range(int(sim.TOP)-12,int(sim.DECK)+24,int(cell)):
+		for gx in range(0,480,int(cell)):
+			var center:=Vector2(gx+cell*.5,gy+cell*.5)
+			var lit:=0.0
+			for l in lights:
+				var d:float=center.distance_to(l)
+				lit=maxf(lit,1.0-d/(150.0 if l==lights[0] else 92.0))
+			var shade:=clampf(.86-lit*1.2,0,.86)
+			if shade>0:draw_rect(Rect2(gx,gy,cell,cell),Color(0.01,0.04,0.08,shade))
+
+func draw_goal_chip()->void:
+	if sim.phase!="live":return
+	# Relics ride along the top right, under the guardian's bar.
+	for i in sim.relics.size():relic_icon(Vector2(448-i*28,124),sim.relics[i],24)
+	if sim.goal==sim.Goal.NORMAL:return
+	var label:String=GOAL_NAMES[sim.goal].to_upper()
+	var tone:=GOLD
+	match sim.goal:
+		sim.Goal.RESCUE:label+="  %d / %d"%[sim.capsule.get("hits",0),sim.RESCUE_HITS]
+		sim.Goal.SURVIVAL:label+="  0:%02d"%ceili(maxf(0,sim.survive_left))
+		sim.Goal.HUNT:label+="  0:%02d"%ceili(maxf(0,sim.hunt_left))
+		sim.Goal.CONVOY:label+="  %d / 3"%sim.buoy.get("hp",0)
+	if sim.goal_result=="won":label=GOAL_NAMES[sim.goal].to_upper()+"  ✓";tone=MINT
+	elif sim.goal_result=="lost":label=GOAL_NAMES[sim.goal].to_upper()+"  ✗";tone=Color("#ff8a6b")
+	var r:=Rect2(150,92,180,24)
+	draw_rect(r,Color(INK,.82))
+	draw_rect(Rect2(r.position,Vector2(r.size.x,2)),tone)
+	text_at(label,r.position+Vector2(0,18),14,tone,HORIZONTAL_ALIGNMENT_CENTER,r.size.x,true)
+
+# One line per finished wave, kept on the device for tuning: when, where, how long and how it went.
+func log_wave(result:String)->void:
+	if trial_world>=0:return
+	var fresh:=not FileAccess.file_exists(LOG_PATH)
+	var f:=FileAccess.open(LOG_PATH,FileAccess.READ_WRITE if not fresh else FileAccess.WRITE)
+	if f==null:return
+	if fresh:f.store_line("time,world,station,wave,goal,goal_result,node,tide,result,seconds,hull,catches,perfect,level,relics")
+	f.seek_end()
+	f.store_line("%s,%d,%d,%d,%s,%s,%d,%d,%s,%.1f,%d,%d,%d,%d,%s"%[Time.get_datetime_string_from_system(),sim.world,sim.station,sim.wave,GOAL_NAMES[sim.goal] if sim.goal>0 else "Стая",sim.goal_result,sim.node,sim.tide,result,wave_clock,sim.hull,sim.station_catches,sim.station_perfect,sim.run_level,"|".join(sim.relics.map(func(r):return str(r)))])
+	f.close()

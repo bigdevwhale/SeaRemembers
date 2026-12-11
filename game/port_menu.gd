@@ -43,6 +43,7 @@ var bank:=0
 var stars:Dictionary={}
 var records:Dictionary={}
 var echo:=0
+var echoes:Dictionary={}
 
 func _ready()->void:
 	size=Vector2(480,864)
@@ -59,6 +60,7 @@ func _ready()->void:
 		pending_signal=Story.pending(site,wave,saved_phase,int(logbook.get_value("story","seen",0)),world)>=0
 		stars=Combat.read_stars(logbook)
 		records=Combat.read_records(logbook)
+		echoes=Combat.read_echoes(logbook)
 		bank=int(logbook.get_value("base","bank",0))
 	echo=Combat.echo_chapters()
 	navigation()
@@ -122,7 +124,7 @@ func open_fauna()->void:
 func open_chart()->void:
 	targets.hide()
 	chart=Chart.new()
-	chart.current=world;chart.site=site;chart.completed=saved_phase=="ending";chart.stars=stars;chart.records=records
+	chart.current=world;chart.site=site;chart.completed=saved_phase=="ending";chart.stars=stars;chart.records=records;chart.echoes=echoes
 	chart.leave.connect(close_chart);chart.resume_course.connect(dive.emit)
 	chart.trial.connect(trial.emit)
 	add_child(chart)
@@ -248,6 +250,9 @@ func _draw()->void:
 	var caption:="Продолжить погружение"
 	if pending_signal:caption="Принять сигнал"
 	elif saved_phase=="prize":caption="Выбрать модуль"
+	elif saved_phase=="route":caption="Выбрать курс"
+	elif saved_phase=="relic":caption="Выбрать реликвию"
+	elif saved_phase=="event":caption="Встреча в пути"
 	elif saved_phase=="arrival":caption="Снарядить батискаф"
 	elif saved_phase=="ending":caption="Итог погружения"
 	launch_lever(Rect2(26,637,428,77),caption)

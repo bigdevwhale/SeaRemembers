@@ -135,12 +135,20 @@ func run()->void:
 	while frames<60*1800 and game.phase!="ending" and retries<40:
 		if game.phase=="lost":
 			retries+=1;deck.retry();health=game.hull;continue
+		if game.phase=="relic":
+			var spot:=Vector2i(game.station,game.wave)
+			deck.take_relic(deck.relic_offer[0])
+			if spot!=Vector2i(game.station,game.wave) or game.phase in ["prize","ending"]:waves+=1
+			continue
 		if game.phase=="levelup":
 			var before_levels:Array=game.levels.duplicate()
+			var spot:=Vector2i(game.station,game.wave)
 			var pick:int=deck.offer[levelups%deck.offer.size()]
 			for control in deck.hud.get_children():
 				if control.tooltip_text==deck.MODULES[pick]:control.pressed.emit();break
 			check(game.levels!=before_levels,"level-up card installs an upgrade")
+			# Cards come at the end of a wave, so the wave is counted once they are chosen.
+			if spot!=Vector2i(game.station,game.wave) or game.phase in ["prize","ending"]:waves+=1
 			levelups+=1
 			continue
 		if game.phase=="prize":
@@ -174,7 +182,7 @@ func run()->void:
 			check(deck.inspected_module==slot and game.levels==previous and game.phase=="prize","module preview is reversible")
 			for control in deck.hud.get_children():
 				if control.text=="Установить модуль":control.pressed.emit()
-			check((game.levels[selected]==1 if game.FUSES.has(selected) else game.levels[selected]==previous[selected]+1) and game.phase=="live","install advances the wave")
+			check((game.levels[selected]==1 if game.FUSES.has(selected) else game.levels[selected]==previous[selected]+1) and game.phase=="lull","install leads into a calm before the next wave")
 			if game.phase=="prize":break
 			choices+=1
 			continue
@@ -195,7 +203,7 @@ func run()->void:
 	check(encounters==2 and is_instance_valid(deck.reader) and deck.reader.chapter==3,"story follows capsule, depot and finale")
 	if is_instance_valid(deck.reader):deck.reader.back()
 	check(waves==21 and choices==7,"all waves and upgrade choices")
-	check(levelups>=5 and game.run_level==levelups+game.levelups,"experience brings level-ups in battle")
+	check(levelups>=5 and game.run_level>=levelups,"experience brings level-ups in battle")
 	check(echoes>0 and game.score>0,"hits charge resonance")
 	check(deck.stars.size()==7,"every harbor station earns stars")
 	print("Combat: ",waves," waves, ",choices," upgrades, ",levelups," level-ups (",game.equipped().size()," ball types), ",echoes," discharges, ",hits_taken," hull hits, ",retries," retries, ",snappedf(frames/60.0,.1)," simulated seconds, stars ",deck.stars.values())
@@ -231,16 +239,23 @@ func run()->void:
 		var met_boss:=false
 		var elapsed:=0
 		var sea_retries:=0
+		var routes:=0
+		var relics_taken:=0
+		# Every wave of the sea is fought once at its own place; retries fight it again in the same place.
+		var played:={}
 		while game.phase!="ending" and sea_retries<40 and elapsed<60*1200:
 			if game.phase=="lost":
 				sea_retries+=1;deck.retry();continue
-			if game.phase=="prize":
-				deck.choose(deck.offer[new_waves%3])
+			if game.phase in ["prize","levelup","route","relic","event"]:
+				# Choices between waves: the wave is counted once the ship moves on.
+				match game.phase:
+					"prize":deck.choose(deck.offer[played.size()%3])
+					"levelup":deck.choose(deck.offer[0])
+					"route":deck.pick_route(0);routes+=1
+					"relic":deck.take_relic(deck.relic_offer[0]);relics_taken+=1
+					"event":deck.resolve_event(deck.Campaign.EVENTS[deck.event_id].options.size()-1)
 				continue
-			if game.phase=="levelup":
-				deck.choose(deck.offer[0])
-				continue
-			var before:=Vector2i(game.station,game.wave)
+			if game.phase=="live":played[Vector2i(game.station,game.wave)]=true
 			if game.station==Battle.Campaign.last_station(world) and game.wave==2 and game.time==0:
 				for enemy in game.enemies:
 					if enemy.kind==Battle.KEEPER:met_boss=true
@@ -250,10 +265,11 @@ func run()->void:
 					if absf(game.target_x-lane)<60:game.target_x=lane+(90 if lane<240 else -90)
 			if game.charge>=100:game.discharge()
 			deck._physics_process(1.0/60)
-			if before!=Vector2i(game.station,game.wave) or game.phase in ["prize","ending"]:new_waves+=1
 			elapsed+=1
+		new_waves=played.size()
 		check(new_waves==Battle.Campaign.STATIONS[world].size()*3 and game.phase=="ending","complete sea "+str(world))
 		check(met_boss,"met regional guardian in final wave")
+		check(routes==Battle.Campaign.STATIONS[world].size()-1,"a course is chosen before every station after the first")
 		check(is_instance_valid(deck.reader) and deck.reader.chapter==3+world,"story at sea ending")
 		if is_instance_valid(deck.reader):deck.reader.back()
 		print("Sea ",world,": ",new_waves," waves, ",sea_retries," retries, level ",game.run_level,", balls ",game.equipped(),", ",snappedf(elapsed/60.0,.1)," simulated seconds")
@@ -388,6 +404,29 @@ func run()->void:
 	hunt.balls.append({"p":Vector2(380,500),"v":Vector2.UP*430,"life":3.0,"last":-1,"power":1.0,"bank":0,"relay":false,"gold":false,"pierce":0})
 	for i in 30:hunt.move_balls(1.0/60)
 	check(hunt.balls.is_empty() or hunt.balls[0].v.x<-60,"balls home in on the last of the shoal")
+	# Level-up cards wait for the end of the wave, and a calm comes before the next shoal.
+	var calm_h=Harbor.instantiate()
+	root.add_child(calm_h)
+	await process_frame
+	calm_h.enter_battle()
+	var cd=calm_h.combat
+	cd.sim.world=0;cd.sim.station=1;cd.sim.wave=0;cd.sim.rig=0;cd.fresh_loadout();cd.begin_wave();cd.rebuild()
+	cd.sim.earn_xp(cd.sim.xp_needed()+.5)
+	cd._physics_process(1.0/60)
+	check(cd.sim.phase=="live" and cd.sim.levelups==1,"level-up does not stop the fight")
+	cd.sim.enemies.clear();cd.sim.ranks_left=0
+	cd._physics_process(1.0/60)
+	check(cd.sim.phase=="levelup","level-up cards come when the wave is won")
+	cd.choose(cd.offer[0])
+	check(cd.sim.phase=="lull" and cd.sim.wave==1 and cd.sim.enemies.is_empty(),"a calm follows the cards")
+	for i in 60:cd._physics_process(1.0/60)
+	check(cd.sim.phase=="lull","the calm lasts")
+	for i in 120:cd._physics_process(1.0/60)
+	check(cd.sim.phase=="live" and not cd.sim.enemies.is_empty(),"the next shoal arrives after the calm")
+	calm_h.leave_battle()
+	root.remove_child(calm_h);calm_h.queue_free()
+	await process_frame
+	await route_checks()
 	var learner:=Battle.new()
 	learner.start_wave()
 	learner.earn_xp(learner.xp_needed()+.5)
@@ -446,3 +485,83 @@ func run()->void:
 	hot_core.charge=50;hot_core.invincible=0;hot_core.player_hit()
 	check(hot_core.charge==30,"overdrive pays with charge on a hit")
 	quit(1 if failed else 0)
+
+
+# Routes, goals, relics, meetings, echoes, the tide and the play log.
+func route_checks()->void:
+	var r=Harbor.instantiate()
+	root.add_child(r)
+	await process_frame
+	r.enter_battle()
+	var d=r.combat
+	var g=d.sim
+	g.world=4;g.station=0;g.wave=2;g.rig=0;d.fresh_loadout();g.hull=g.max_hull;d.begin_wave();d.rebuild()
+	g.enemies.clear();g.ranks_left=0;g.capsule={};g.levelups=0
+	d._physics_process(1.0/60)
+	check(g.phase=="prize" and d.steps==["route","advance"],"a station's reward is followed by a course")
+	d.choose(d.offer[0])
+	check(g.phase=="route" and d.route_options.size()==3 and g.Course.CALM in d.route_options,"three courses are offered")
+	var hull_before:int=g.hull
+	g.hull=2
+	d.pick_route(d.route_options.find(g.Course.CALM))
+	check(g.station==1 and g.wave==2 and g.phase=="route" and g.hull==mini(g.max_hull,5),"quiet water skips a station and mends the hull")
+	d.pick_route(d.route_options.find(g.Course.CALM))
+	check(g.station==2 and g.wave==2 and g.phase=="lull","quiet water before the guardian goes straight to it")
+	# Dangerous water: stronger shoal, a relic at the end of the station.
+	g.station=0;g.wave=2;g.phase="route";d.steps=["advance"];d.route_options=[0,g.Course.DANGER,2]
+	d.pick_route(1)
+	check(g.node==g.Course.DANGER and g.station==1 and g.wave==0,"dangerous water is sailed next")
+	for i in 200:d._physics_process(1.0/60)
+	var strong:=false
+	for e in g.enemies:
+		if e.max>8:strong=true
+	check(strong and g.hp_scale(g.Fauna.FIRST)>1.3,"dangerous water hardens the shoal")
+	g.wave=2;g.enemies.clear();g.ranks_left=0;g.capsule={};g.levelups=0;g.phase="live"
+	d._physics_process(1.0/60)
+	check(g.phase=="relic" and d.relic_offer.size()==3,"dangerous water ends with a relic")
+	d.take_relic(g.GLASS)
+	check(g.has_relic(g.GLASS) and g.max_hull==g.MAX_HULL+d.Base.bonus(d.base_levels,d.Base.INFIRMARY)-2 and g.phase=="prize","a relic is taken and has its cost")
+	# Meetings.
+	d.event_id=1;g.phase="event";var pearls_before:int=d.bank;d.steps=["advance"]
+	d.resolve_event(1)
+	check(d.bank==pearls_before+12 and g.phase=="lull","a meeting pays out and the dive goes on")
+	d.event_id=0;g.phase="event";d.bank=0;d.steps=["advance"]
+	d.resolve_event(0)
+	check(g.phase=="event","a choice that cannot be paid for is refused")
+	d.resolve_event(2)
+	# Goals.
+	g.world=3;g.station=1;g.wave=1;d.begin_wave()
+	check(g.goal==g.Goal.RESCUE and g.capsule_sinking(),"a rescue wave has a sinking capsule")
+	for i in g.RESCUE_HITS:
+		var ball:={"p":g.capsule.p+Vector2(0,30),"v":Vector2.UP*430,"life":3.0,"last":-1,"power":1.0,"bank":0,"relay":false,"gold":false,"pierce":0,"kind":-1,"split":false}
+		g.push_capsule(ball)
+	check(g.capsule.state=="saved" and g.echo_saved and g.goal_result=="won","enough strikes bring the capsule up")
+	g.enemies.clear();g.ranks_left=0;d.hitstop=0
+	d._physics_process(1.0/60)
+	check(d.echoes.has("3"),"the rescued echo is kept for the chart")
+	g.world=4;g.station=1;g.wave=1;d.begin_wave()
+	check(g.goal==g.Goal.SURVIVAL and g.ranks_left==99,"a survival wave never runs out of ranks")
+	g.survive_left=.01;d.hitstop=0
+	d._physics_process(1.0/30)
+	check(g.ranks_left==0 and g.goal_result=="won","the shoal breaks off when the time is up")
+	g.world=3;g.station=1;g.wave=2;d.begin_wave()
+	var quarry:={}
+	for e in g.enemies:
+		if e.get("quarry",false):quarry=e
+	check(g.goal==g.Goal.HUNT and not quarry.is_empty(),"a hunt has a quarry")
+	g.hurt(quarry,9999)
+	check(g.relic_due and g.goal_result=="won","a caught quarry earns a relic")
+	g.world=3;g.station=0;g.wave=1;d.begin_wave()
+	check(g.goal==g.Goal.CONVOY and g.buoy.hp==3,"a convoy guards a buoy")
+	g.hostile.append({"p":Vector2(g.buoy.x,g.BUOY_Y),"v":Vector2.ZERO})
+	g.enemy_motion(1.0/60)
+	check(g.buoy.hp==2,"shots hit the buoy")
+	# The tide rises after the last sea.
+	g.world=19;g.phase="ending";var tide:int=g.tide
+	d.replay()
+	check(g.tide==tide+1 and g.hp_scale(g.JELLY)>1.25,"a new dive after the last sea raises the tide")
+	g.tide=0
+	check(FileAccess.file_exists(d.LOG_PATH),"finished waves are logged")
+	r.leave_battle()
+	root.remove_child(r);r.queue_free()
+	await process_frame

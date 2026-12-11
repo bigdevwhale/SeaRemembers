@@ -71,6 +71,28 @@ const RAY:=1
 const MINE:=2
 const CRAB:=3
 const KEEPER:=4
+# A wave can carry a goal of its own besides clearing the shoal. Goals never lose the wave: they win or lose a reward.
+enum Goal { NORMAL, RESCUE, SURVIVAL, HUNT, CONVOY, DARK }
+const GOAL_ORDER:=[Goal.NORMAL,Goal.RESCUE,Goal.SURVIVAL,Goal.NORMAL,Goal.CONVOY,Goal.DARK]
+const SURVIVE_TIME:=30.0
+const HUNT_TIME:=22.0
+const RESCUE_HITS:=7
+const CAPSULE_R:=24.0
+const BUOY_Y:=DECK-104
+# How the next station is sailed, chosen on the route between stations.
+enum Course { NORMAL, DANGER, CALM, EVENT }
+const DANGER_HULL:=1.35
+# Relics change how the ship fights for the rest of the sea. At most three are carried.
+const TRIDENT:=0
+const GLASS:=1
+const SILENCE:=2
+const REVERB:=3
+const PEARLMAIL:=4
+const CHAIN:=5
+const PULSE:=6
+const HUNTER:=7
+const RELIC_COUNT:=8
+const RELIC_MAX:=3
 const COLORS:=[Color("#dc97fb"),Color("#7fe9d2"),Color("#ffac58"),Color("#ff8976"),Color("#ffd78b")]
 
 var pool:Array=[]
@@ -139,6 +161,20 @@ var boss_phase:=0
 var boss_clock:=0.0
 var stagger:=0.0
 var fury_wait:=0.0
+var goal:=Goal.NORMAL
+var node:=Course.NORMAL
+# Each finished campaign raises the tide: the next dive is harder.
+var tide:=0
+var relics:Array=[]
+var capsule:Dictionary={}
+var buoy:Dictionary={}
+var survive_left:=0.0
+var hunt_left:=0.0
+# "", "won" or "lost": how the wave's goal ended.
+var goal_result:=""
+var relic_due:=false
+var echo_saved:=false
+var chaining:=false
 
 func precise()->bool:
 	return station_perfect>=PERFECT_MIN and station_perfect>=station_catches*PERFECT_SHARE
@@ -147,9 +183,34 @@ func gain(amount:float)->void:
 	charge=minf(100,charge+amount*(1.0+.2*levels[OVERDRIVE]))
 
 func fire_interval()->float:
-	return FAN_INTERVAL if spread else FOCUS_INTERVAL
+	return (FAN_INTERVAL if spread else FOCUS_INTERVAL)*(1.8 if has_relic(SILENCE) else 1.0)
+
+func has_relic(r:int)->bool:
+	return r in relics
+
+func temper_power()->float:
+	return TEMPER_POWER*(2.0 if has_relic(SILENCE) else 1.0)
+
+# Enemies grow with dangerous waters and with every tide.
+func hp_scale(kind:int)->float:
+	var scale:=1.0+.3*tide
+	if node==Course.DANGER and kind!=KEEPER:scale*=DANGER_HULL
+	return scale
+
+func goal_for()->int:
+	if station==Campaign.last_station(world) and wave==2:return Goal.NORMAL
+	if world==0 and station<2:return Goal.NORMAL
+	if has_elite() and (world+station)%2==0:return Goal.HUNT
+	return GOAL_ORDER[(world*7+station*3+wave)%GOAL_ORDER.size()]
+
+func capsule_sinking()->bool:
+	return not capsule.is_empty() and capsule.state=="sinking"
+
+# Seconds before the next rank of a shoal arrives.
+const RANK_WAIT:=7.0
 
 func xp_needed()->float:
+	# Level-up cards are all shown between waves, never in the middle of a fight.
 	return 6.0+3.2*run_level
 
 func earn_xp(amount:float)->void:
@@ -245,6 +306,7 @@ func spawn_enemy(kind:int, origin:Vector2)->void:
 	health+=world*(2.0 if kind==KEEPER else .9)
 	# Each weakness costs a different share of the fight, so the hull is weighed against it.
 	if kind==KEEPER:health*=BOSS_RULE_HULL[rule()]
+	health*=hp_scale(kind)
 	var radius:float=Fauna.SPECIES[kind-Fauna.FIRST][4] if regional else [17,17,15,20,43][kind]
 	serial+=1
 	enemies.append({"kind":kind,"p":origin,"home":origin,"hp":health,"max":health,"r":radius,"seed":serial*1.79,"age":0.0,"slow":0.0,"lit":0.0,"dive":0.0,"lock_x":origin.x,"windup":false,"pulse":3.4+fmod(serial*.71,2.4),"venom":0.0,"venom_left":0.0,"move":-1 if kind==KEEPER else Fauna.behavior(kind)})
@@ -268,8 +330,8 @@ func start_wave()->void:
 	relay_present=(world==Campaign.HARBOR and station>0 and not boss_wave) or terrain()==Terrain.RELAY
 	relay=Vector2(152 if wave%2==0 else 328,398)
 	relay_glow=0
-	ranks_left=0 if boss_wave else 2+mini(3,station/2+wave)
-	next_rank=4.5;serial=0;collected=0
+	ranks_left=0 if boss_wave else 2+mini(2,station/2+wave)+(1 if node==Course.DANGER else 0)
+	next_rank=RANK_WAIT;serial=0;collected=0
 	for row in (2 if boss_wave else rows):
 		for col in columns:
 			var kind: int=Fauna.contact(pool,row+station,col,wave)
@@ -299,7 +361,15 @@ func start_wave()->void:
 		# The third wave of a station is led by a pack leader.
 		var leader:Dictionary=enemies[columns/2]
 		leader.elite=true;leader.hp*=ELITE_HULL;leader.max=leader.hp;leader.r*=1.15
-	total=enemies.size()+ranks_left*columns
+	goal=goal_for();goal_result="";capsule={};buoy={};survive_left=0;hunt_left=0;relic_due=false
+	match goal:
+		Goal.RESCUE:capsule={"p":Vector2(240,TOP+64),"hits":0,"state":"sinking","home":240.0}
+		Goal.SURVIVAL:survive_left=SURVIVE_TIME;ranks_left=99
+		Goal.CONVOY:buoy={"x":240.0,"hp":3}
+		Goal.HUNT:
+			for e in enemies:
+				if e.get("elite",false):e.quarry=true;hunt_left=HUNT_TIME
+	total=enemies.size()+(ranks_left if ranks_left<99 else 4)*columns
 
 func has_elite()->bool:
 	return wave==2 and station!=Campaign.last_station(world) and (world>0 or station>=2)
@@ -344,13 +414,15 @@ func enter_phase(boss:Dictionary)->void:
 func reinforce(dt:float)->void:
 	if ranks_left==0:return
 	next_rank-=dt
-	if next_rank>0 and not enemies.is_empty():return
 	var columns:=5 if station<2 else 6
+	# A new rank waits for its time and for room: it does not pile onto a full shoal.
+	if not enemies.is_empty() and (next_rank>0 or enemies.size()>columns+2):return
+	if goal==Goal.SURVIVAL and survive_left<=0:return
 	for col in columns:
 		var kind: int=Fauna.contact(pool,ranks_left,col,wave)
 		spawn_enemy(kind,Vector2(52+col*374.0/(columns-1),TOP+22+absf(col-(columns-1)*.5)*9))
-	ranks_left-=1
-	next_rank=5.0
+	if ranks_left<99:ranks_left-=1
+	next_rank=RANK_WAIT*(.6 if goal==Goal.SURVIVAL else 1.0)
 
 func burst(p:Vector2,c:Color,count:int)->void:
 	for i in count:
@@ -380,10 +452,23 @@ func hurt(e:Dictionary, damage:float)->void:
 	if hit_sound_wait<=0:
 		sound.emit("hit");hit_sound_wait=.095
 	if e.hp>0:return
-	wrecks+=1;score+=20+mini(30,combo)*2
+	wrecks+=1;score+=(20+mini(30,combo)*2)*(2 if goal==Goal.DARK else 1)
 	fx.emit("boss" if e.kind==KEEPER else "kill")
 	popup(e.p,"+%d"%(20+mini(30,combo)*2),ink(e.kind))
-	if wrecks%3==0:pearls.append({"p":e.p,"phase":time})
+	if wrecks%(2 if has_relic(PEARLMAIL) else 3)==0:pearls.append({"p":e.p,"phase":time})
+	if e.get("quarry",false):
+		goal_result="won";relic_due=true
+		popup(e.p+Vector2(0,-48),"ДОБЫЧА",Color("#ffd78b"))
+	if has_relic(CHAIN) and not chaining:
+		var near:Dictionary={}
+		var reach:=150.0
+		for other in enemies:
+			if other!=e and other.hp>0 and e.p.distance_to(other.p)<reach:near=other;reach=e.p.distance_to(other.p)
+		if not near.is_empty():
+			chaining=true
+			arcs.append({"a":e.p,"b":near.p,"life":.2,"blast":false})
+			hurt(near,2.5)
+			chaining=false
 	earn_xp(8.0 if e.kind==KEEPER else (4.0 if e.get("elite",false) else 1.0))
 	if e.get("elite",false):
 		popup(e.p+Vector2(0,-24),"ВОЖАК",Color("#ffd78b"))
@@ -417,6 +502,7 @@ func volley()->void:
 		if e.hp<=0:continue
 		var value:float=absf(e.p.x-x)*1.5+(DECK-e.p.y)*.65
 		if value<best:nearest=e;best=value
+	if nearest.is_empty() and capsule_sinking():nearest=capsule
 	if nearest.is_empty() or balls.size()>=MAX_BALLS:return
 	var muzzle:=Vector2(x,DECK-15)
 	var tracking:float=.22 if spread else .16
@@ -428,6 +514,7 @@ func volley()->void:
 		var direction:=Vector2.from_angle(heading+(i-(count-1)*.5)*gap)
 		var origin:=muzzle+Vector2((-26 if i%2==0 else 26) if rig==2 else 0,0)
 		var ball:={"p":origin,"v":direction*430,"life":4.3,"last":-1,"power":(1 if spread else 2)+maxi(0,levels[MULTI]-6)*.60,"bank":0,"relay":false,"gold":false,"pierce":0,"kind":-1,"split":false}
+		if has_relic(GLASS):ball.power+=1.5
 		if not kinds.is_empty():ball.kind=kinds[(fire_number+i)%kinds.size()]
 		var heavy:=trait_level(ball,HEAVY)
 		if heavy>0:
@@ -443,6 +530,7 @@ func impact(ball:Dictionary,e:Dictionary)->void:
 	var armored:bool=e.move==Fauna.Move.ARMOR and normal.y>.3 and ball.bank==0
 	var power:float=ball.power+(1 if ball.bank>0 else 0)
 	if e.kind==KEEPER:power*=boss_factor(ball)
+	if has_relic(HUNTER):power*=1.35 if (e.kind==KEEPER or e.get("elite",false)) else .9
 	if armored:power*=.55
 	if shielded(e) and ball.bank==0:power*=.30
 	var chilled:bool=e.slow>0
@@ -584,6 +672,9 @@ func move_balls(dt:float)->void:
 				on_target=true
 				if b.last!=e.seed:impact(b,e)
 				break
+		if not on_target and capsule_sinking() and b.p.distance_squared_to(capsule.p)<pow(CAPSULE_R+3,2):
+			on_target=true
+			if b.last!=-7:push_capsule(b)
 		if not on_target:b.last=-1
 		if b.v.y>0 and before.y<DECK and b.p.y>=DECK and absf(b.p.x-x)<catch_width():
 			var offset:float=b.p.x-x
@@ -593,10 +684,17 @@ func move_balls(dt:float)->void:
 			station_catches+=1
 			gain(1.5)
 			if int(b.get("temper",0))<TEMPER_MAX:
-				b.temper=int(b.get("temper",0))+1;b.power+=TEMPER_POWER
+				b.temper=int(b.get("temper",0))+1;b.power+=temper_power()
 			if absf(offset)<perfect_width():
 				if not b.gold:
 					b.gold=true;b.power+=1.5
+					if has_relic(TRIDENT):
+						# A trident splits a freshly gilded ball into three.
+						for side in [-1,1]:
+							if balls.size()+pending_balls.size()>=MAX_BALLS:break
+							var twin:Dictionary=b.duplicate()
+							twin.v=Vector2(b.v).rotated(side*.32);twin.power=b.power*.6;twin.gold=false
+							pending_balls.append(twin)
 				b.life=maxf(b.life,5.5)
 				perfect_catches+=1;station_perfect+=1
 				gain(3)
@@ -607,7 +705,25 @@ func move_balls(dt:float)->void:
 	balls.append_array(split_shots)
 	balls.append_array(pending_balls);pending_balls.clear()
 	for i in range(balls.size()-1,-1,-1):
-		if balls[i].life<=0 or balls[i].p.y>DECK+31:balls.remove_at(i)
+		if balls[i].life<=0 or balls[i].p.y>DECK+31:
+			# A reverberating hull turns every missed ball into charge.
+			if has_relic(REVERB) and balls[i].p.y>DECK+31:gain(4)
+			balls.remove_at(i)
+
+# A ball that strikes the sinking capsule lifts it; enough strikes bring its echo to the surface.
+func push_capsule(b:Dictionary)->void:
+	var normal:Vector2=(b.p-capsule.p).normalized()
+	if normal.is_zero_approx():normal=Vector2.DOWN
+	if Vector2(b.v).dot(normal)<0:b.v=Vector2(b.v).bounce(normal)
+	b.p=capsule.p+normal*(CAPSULE_R+5);b.last=-7;b.bank+=1
+	capsule.hits+=1
+	capsule.p.y=maxf(TOP+40,capsule.p.y-34)
+	burst(capsule.p,Color("#ffe7a3"),6);sound.emit("glass")
+	if capsule.hits>=RESCUE_HITS:
+		capsule.state="saved";goal_result="won";echo_saved=true
+		popup(capsule.p+Vector2(0,-30),"ЭХО СПАСЕНО",Color("#ffe7a3"))
+		for i in 4:pearls.append({"p":capsule.p+Vector2((i-1.5)*22,0),"phase":time+i})
+		fx.emit("perfect")
 
 func discharge()->bool:
 	if phase!="live" or charge<100:return false
@@ -626,6 +742,12 @@ func discharge()->bool:
 		arcs.append({"a":Vector2(x,DECK),"b":Vector2(line_x,TOP),"blast":false,"life":.48})
 		for e in enemies:
 			if e.hp>0 and absf(e.p.x-line_x)<47:hurt(e,10+mini(4,owned_trait(ARC))*2)
+	if has_relic(PULSE):
+		# A deep pulse also throws a fan of balls from the hull.
+		for i in 8:
+			if balls.size()>=MAX_BALLS:break
+			var dir:=Vector2.from_angle(-PI*.5+(i-3.5)*.16)
+			balls.append({"p":Vector2(x,DECK-15),"v":dir*430,"life":4.3,"last":-1,"power":2.0,"bank":0,"relay":false,"gold":false,"pierce":0,"kind":-1,"split":false})
 	charge=18 if rig==0 else 0
 	return true
 
@@ -638,6 +760,8 @@ func enemy_fire()->int:
 	var shot_speed:float=157+station*5+world*1.5
 	var flight:float=shooter.p.distance_to(Vector2(x,DECK))/shot_speed
 	var aim:=Vector2(clampf(x+vx*flight*LEAD,LEFT,RIGHT),DECK)
+	# In a convoy every other volley goes for the buoy.
+	if goal==Goal.CONVOY and buoy.get("hp",0)>0 and floori(time*1.7)%2==0:aim=Vector2(buoy.x,BUOY_Y)
 	var dir:Vector2=(aim-shooter.p).normalized()
 	var count:=3 if shooter.kind==KEEPER or shooter.move==Fauna.Move.FAN else 1
 	for i in count:
@@ -685,6 +809,11 @@ func enemy_motion(dt:float)->void:
 			e.p=keeper.p+Vector2(cos(e.angle)*96,sin(e.angle)*50+22)
 			e.p.x=clampf(e.p.x,LEFT+22,RIGHT-22)
 			continue
+		if e.get("quarry",false):
+			# The hunted leader keeps to the top of the water and runs from side to side.
+			e.p.x=240+sin(e.age*1.05+e.seed)*178
+			e.p.y=e.home.y+sin(e.age*1.7)*14
+			continue
 		var speed:float=Fauna.SPECIES[kind-Fauna.FIRST][3] if kind>=Fauna.FIRST else [7.0,10.5,6.8,7.8][kind]
 		speed+=station*.6+wave*.8+world*.1
 		var motion:=dt*(.4 if e.slow>0 else 1.0)
@@ -730,6 +859,12 @@ func enemy_motion(dt:float)->void:
 		h.p+=h.v*dt
 		if h.p.distance_squared_to(Vector2(x,DECK))<20*20:
 			player_hit();h.p.y=700
+		elif buoy.get("hp",0)>0 and h.p.distance_squared_to(Vector2(buoy.x,BUOY_Y))<22*22:
+			buoy.hp-=1;h.p.y=700
+			burst(Vector2(buoy.x,BUOY_Y),Color.CORAL,8);sound.emit("pop")
+			if buoy.hp<=0:
+				goal_result="lost"
+				popup(Vector2(buoy.x,BUOY_Y-30),"БУЙ ПОТЕРЯН",Color.CORAL)
 	for i in range(hostile.size()-1,-1,-1):
 		var p:Vector2=hostile[i].p
 		if p.y>DECK+28 or p.x<0 or p.x>480:hostile.remove_at(i)
@@ -742,10 +877,41 @@ func gather(dt:float)->void:
 		else:gem.p+=Vector2(sin(time*3+gem.phase)*9,142)*dt
 		if gem.p.distance_to(Vector2(x,DECK))<20:
 			collected+=1;gain(5);score+=30
-			if collected%5==0:hull=mini(max_hull,hull+1)
+			if collected%(3 if has_relic(PEARLMAIL) else 5)==0:hull=mini(max_hull,hull+1)
 			burst(gem.p,Color.AQUAMARINE,5);sound.emit("glass")
 			pearls.remove_at(i)
 		elif gem.p.y>DECK+35:pearls.remove_at(i)
+
+const MINT_POP:=Color("#80efd6")
+
+func update_goal(dt:float)->void:
+	match goal:
+		Goal.RESCUE:
+			if capsule_sinking():
+				capsule.p.y+=(11.0+world*.25+station*.6)*dt
+				capsule.p.x=capsule.home+sin(time*.7)*60
+				if capsule.p.y>DECK-58:
+					capsule.state="lost";goal_result="lost"
+					popup(capsule.p+Vector2(0,-30),"КАПСУЛА УТОНУЛА",Color.CORAL)
+		Goal.SURVIVAL:
+			if survive_left>0:
+				survive_left-=dt
+				if survive_left<=0:
+					# The shoal breaks off when the time is up.
+					goal_result="won";ranks_left=0;earn_xp(6)
+					for e in enemies:
+						if e.hp>0:burst(e.p,ink(e.kind),6);e.hp=0
+					popup(Vector2(240,300),"ВЫСТОЯЛИ",MINT_POP)
+		Goal.CONVOY:
+			if buoy.get("hp",0)>0:buoy.x=240+sin(time*.42)*118
+		Goal.HUNT:
+			if hunt_left>0:
+				hunt_left-=dt
+				if hunt_left<=0:
+					for e in enemies:
+						if e.get("quarry",false) and e.hp>0:
+							e.hp=0;goal_result="lost"
+							popup(e.p,"ВОЖАК УШЁЛ",Color.CORAL)
 
 func tick(dt:float)->void:
 	if phase!="live":return
@@ -762,6 +928,7 @@ func tick(dt:float)->void:
 		escort_wait-=dt
 		if escort_wait<=0:spawn_escorts()
 	if relay_present:relay.x=(152 if wave%2==0 else 328)+sin(time*.55)*46
+	update_goal(dt)
 	combo_clock=maxf(0,combo_clock-dt);hit_sound_wait=maxf(0,hit_sound_wait-dt)
 	if combo_clock==0:combo=0
 	shot_clock-=dt
@@ -786,6 +953,15 @@ func tick(dt:float)->void:
 		popups[i].p.y-=dt*37;popups[i].life-=dt
 		if popups[i].life<=0:popups.remove_at(i)
 	if phase=="live":reinforce(dt)
-	if enemies.is_empty() and ranks_left==0 and phase=="live":
+	if enemies.is_empty() and ranks_left==0 and phase=="live" and not capsule_sinking():
+		if goal_result=="":goal_result="won"
+		if goal==Goal.CONVOY and goal_result=="won":
+			hull=mini(max_hull,hull+1);charge=100
+			popup(Vector2(buoy.x,BUOY_Y-30),"БУЙ ДОСТАВЛЕН",MINT_POP)
 		phase="clear"
 		sound.emit("clear")
+		# Pearls still in the water drift to the ship when the wave ends.
+		for gem in pearls:
+			collected+=1;score+=30
+			if collected%5==0:hull=mini(max_hull,hull+1)
+		pearls.clear();balls.clear();hostile.clear()

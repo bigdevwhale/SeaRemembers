@@ -36,6 +36,8 @@ var inspected_site:=0
 var go:Button
 var stars:Dictionary={}
 var records:Dictionary={}
+# Seas whose echo was brought up from a rescued capsule.
+var echoes:Dictionary={}
 var met:Dictionary={}
 const book:=Type.TITLE
 
@@ -49,6 +51,17 @@ static func art(world:int,boss:=false)->Texture2D:
 		if seas.size()>=3:seas.clear()
 		seas[world]=load("res://art/seas/sea-%02d.webp"%world)
 	return seas[world]
+
+# Every station after the first has its own painting of the same sea; only two stay loaded.
+static var station_paintings:={}
+
+static func station_art(world:int,station:int)->Texture2D:
+	var path:="res://art/seas/sea-%02d-%d.webp"%[world,station]
+	if station<=0 or not ResourceLoader.exists(path):return art(world)
+	if not station_paintings.has(path):
+		if station_paintings.size()>=2:station_paintings.clear()
+		station_paintings[path]=load(path)
+	return station_paintings[path]
 
 static func region(world:int,boss:=false)->Rect2:
 	if boss:return tile(Guardians,world,5,4)
@@ -149,7 +162,11 @@ func _draw()->void:
 	elif selected>current:status="Предыдущее море · "+str(Campaign.SHORT[selected-1])
 	if records.has(str(selected)):status+="   ·   Рекорд %d"%int(records[str(selected)])
 	draw_string(font,Vector2(25,489),status,HORIZONTAL_ALIGNMENT_LEFT,430,16,GOLD)
-	draw_multiline_string(font,Vector2(25,518),Campaign.BRIEF[selected],HORIZONTAL_ALIGNMENT_LEFT,428,17,3,CREAM)
+	if echoes.has(str(selected)):
+		# A rescued echo replaces the briefing: a voice from the night of the flood.
+		draw_string(font,Vector2(25,489),"ЭХО МОРЯ",HORIZONTAL_ALIGNMENT_RIGHT,430,14,MINT)
+		draw_multiline_string(font,Vector2(25,518),Campaign.ECHOES[selected],HORIZONTAL_ALIGNMENT_LEFT,428,17,3,GOLD)
+	else:draw_multiline_string(font,Vector2(25,518),Campaign.BRIEF[selected],HORIZONTAL_ALIGNMENT_LEFT,428,17,3,CREAM)
 	# Two plates name what makes this sea different: its water and its guardian's weakness.
 	var names:Array=Campaign.STATIONS[selected]
 	var earned_total:=0

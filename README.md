@@ -6,7 +6,12 @@ Nika takes her brass bathyscaphe through 20 seas, 66 stations and 198 waves to f
 
 ## Features
 
-- **Every sea is a run.** Kills fill an experience bar, and each level-up pauses the fight with three cards: a new ball type, an upgrade or a device.
+- **Every sea is a run.** Kills fill an experience bar; level-up cards (a new ball type, an upgrade or a device) are chosen after the wave, in a short calm, never mid-fight.
+- **Wave goals.** Rescue a sinking echo capsule, survive 30 seconds, hunt down a fleeing leader, guard a convoy buoy, or fight in dark water for double score.
+- **Route choices.** After each station outside the harbor, pick a course: a normal shoal, dangerous water (tougher, ends with a relic), a quiet cove (no fight, hull repair) or a meeting with a choice.
+- **Relics.** Up to three per sea, eight in all, each changing how the fight plays.
+- **Echoes and tides.** A rescued capsule adds a voice from the flood to the sea chart. After the last sea, a new tide restarts the campaign with 30% tougher enemies per tide.
+- **Play log.** Every finished wave is written to `user://playlog.csv`; a summary shows in Settings.
 - **Six ball types in four slots**: spark (chains to a neighbour), ice (slows), harpoon (pierces), anchor (heavy hit), venom (stacking poison) and bubble (bursts into small balls). A volley fires every installed type in turn.
 - **Ball fusion.** Two ball types at level 3 merge into one fused ball that frees a slot: storm frost, ram, plague foam, live line, scalding ice, depth charge.
 - **The port is a base.** Pearls from every dive build a forge, an infirmary, a greenhouse, a sonar room and a shipyard. They give lasting bonuses and unlock two more bathyscaphes.

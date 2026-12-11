@@ -15,6 +15,8 @@ const MUTED:=Color("#a3b9c9")
 const TOP:=200.0
 const ROW:=80.0
 var sound_bank
+# A one-line summary of the play log, for anyone reporting how the game went.
+var summary:=""
 
 func _ready()->void:
 	size=Vector2(480,864)
@@ -33,6 +35,7 @@ func _ready()->void:
 	done.position=Vector2(40,TOP+Settings.KEYS.size()*ROW+18);done.size=Vector2(400,56)
 	done.pressed.connect(close)
 	add_child(done)
+	summary=play_summary()
 
 func toggle(key:String)->void:
 	var on:=not Settings.get_flag(key)
@@ -40,6 +43,22 @@ func toggle(key:String)->void:
 	changed.emit(key,on)
 	if sound_bank:sound_bank.play_note("glass")
 	queue_redraw()
+
+static func play_summary()->String:
+	var f:=FileAccess.open("user://playlog.csv",FileAccess.READ)
+	if f==null:return ""
+	var waves:=0
+	var lost:=0
+	var seconds:=0.0
+	f.get_line()
+	while not f.eof_reached():
+		var cols:=f.get_line().split(",")
+		if cols.size()<10:continue
+		waves+=1
+		if cols[8]=="lost":lost+=1
+		seconds+=float(cols[9])
+	if waves==0:return ""
+	return "Волн сыграно %d  ·  поражений %d  ·  волна в среднем %d с"%[waves,lost,roundi(seconds/waves)]
 
 func close()->void:
 	closed.emit()
@@ -63,3 +82,5 @@ func _draw()->void:
 		var knob:=Vector2(track.end.x-14 if on else track.position.x+14,track.get_center().y)
 		draw_circle(knob,10,CREAM if on else MUTED,true)
 		draw_arc(knob,10,0,TAU,24,Cabin.INK,1.5,false)
+	if summary!="":
+		draw_string(Type.BODY,Vector2(40,TOP+Settings.KEYS.size()*ROW+96),summary,HORIZONTAL_ALIGNMENT_CENTER,400,14,MUTED)
